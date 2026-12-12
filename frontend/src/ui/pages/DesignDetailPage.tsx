@@ -1,18 +1,25 @@
-import type { FormEvent } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, saveFile } from '../../api';
 import type { ActivityPage, DesignComponent, FileType, GarmentDesign, Session } from '../../types';
 import { COMPONENT_KINDS } from '../../types';
 import {
+  Alert,
   AuthedImage,
+  Card,
   CopyField,
   EmptyState,
   ErrorBanner,
+  Field,
   JobProgress,
   Modal,
   Pagination,
   StatusBadge,
+  Tag,
 } from '../components';
+import type { IconName } from '../icons';
+import { Icon } from '../icons';
+import type { Tone } from '../lib';
 import {
   actionLabel,
   actionTone,
@@ -39,14 +46,23 @@ const kindLabel: Record<string, string> = {
   other: 'Other',
 };
 
+type Section = 'pieces' | 'versions' | 'shares' | 'activity';
+type ModalName = 'share' | 'regenerate' | 'revision' | 'edit' | null;
+
+function isShareLive(share: { revokedAt?: string; expiresAt: string }) {
+  return !share.revokedAt && new Date(share.expiresAt).getTime() > Date.now();
+}
+
 export function DesignDetailPage({ id, session }: { id: string; session: Session }) {
   const reviewer = session.role !== 'customer';
   const [design, setDesign] = useState<GarmentDesign | null>(null);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
   const [busy, setBusy] = useState('');
-  const [tab, setTab] = useState<'sheet' | 'original'>('sheet');
-  const [modal, setModal] = useState<'share' | 'regenerate' | 'revision' | 'edit' | null>(null);
+  const [modal, setModal] = useState<ModalName>(null);
+  const [section, setSection] = useState<Section>('pieces');
+  const [editingPieces, setEditingPieces] = useState(false);
+  const sectionsRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -71,7 +87,7 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
       const result = await action();
       if (result) setDesign(result);
     } catch (e) {
-      setError(errorText(e, 'Something went wrong.'));
+      setError(errorText(e, 'Something went wrong. Please try again.'));
     } finally {
       setBusy('');
     }
@@ -95,17 +111,24 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
     }
   }
 
+  function reviewPieces() {
+    setSection('pieces');
+    setEditingPieces(true);
+    sectionsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   if (notFound) {
     return (
       <EmptyState
+        icon="search"
         title="Design not found"
         action={
-          <a className="primary as-link" href="#/designs">
+          <a className="btn btn-primary" href="#/designs">
             Back to designs
           </a>
         }
       >
-        It may belong to another customer or the link is wrong.
+        It may have been removed, belong to another customer, or the link may be incomplete.
       </EmptyState>
     );
   }
@@ -119,351 +142,214 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
   }
 
   const active = isActive(design.status);
-  const canEditPieces = reviewer && design.output && !active;
+  const hasFiles = Boolean(design.output);
   const original = design.assets[design.assets.length - 1];
+  const liveShares = (design.shares ?? []).filter(isShareLive).length;
 
   return (
-    <section className="detail">
+    <>
       <a className="back-link" href="#/designs">
-        ‹ All designs
+        <Icon name="left" />
+        Designs
       </a>
-      <div className="page-heading">
-        <div>
+
+      <header className="page-header">
+        <div className="page-header-text">
           <div className="eyebrow">
-            {design.garmentType.toUpperCase()}
-            {design.orderReference ? ` · ${design.orderReference}` : ''}
+            {design.garmentType}
+            {design.orderReference ? ` · Order ${design.orderReference}` : ''}
           </div>
-          <h1>
+          <h1 className="title-with-badge">
             {design.title} <StatusBadge status={design.status} />
           </h1>
-          <p className="muted">
-            Created {formatDate(design.createdAt)} · updated {timeAgo(design.updatedAt)}
-            {design.output ? ` · version ${design.output.version}` : ''}
+          <p>
+            Created {formatDate(design.createdAt)} · Updated {timeAgo(design.updatedAt)}
+            {design.output ? ` · Version ${design.output.version}` : ''}
           </p>
         </div>
-        <div className="heading-actions">
-          {design.output && (
-            <>
-              <button
-                className="primary"
-                disabled={Boolean(busy)}
-                onClick={() => void download('psd')}
-              >
-                Download PSD <span>↓</span>
-              </button>
-              <button className="secondary" onClick={() => void openPdf()}>
-                Print PDF
-              </button>
-              <button className="secondary" onClick={() => setModal('share')}>
-                Share with printer
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+        {hasFiles && (
+          <div className="page-header-actions">
+            <button className="btn btn-secondary" onClick={() => void openPdf()}>
+              <Icon name="printer" />
+              Print PDF
+            </button>
+            <button className="btn btn-secondary" onClick={() => setModal('share')}>
+              <Icon name="share" />
+              Share with printer
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={Boolean(busy)}
+              onClick={() => void download('psd')}
+            >
+              <Icon name="download" />
+              Download PSD
+            </button>
+          </div>
+        )}
+      </header>
+
+      <WorkflowSteps design={design} liveShares={liveShares} />
 
       <ErrorBanner message={error} onClose={() => setError('')} />
 
-      {active && (
-        <div className="panel status-panel">
-          <JobProgress design={design} />
-          <div className="inline-actions">
-            {design.status === 'paused' ? (
-              <button
-                className="primary"
-                disabled={Boolean(busy)}
-                onClick={() => void run('resume', () => api.controlJob(id, 'resume'))}
-              >
-                Resume
-              </button>
-            ) : (
-              <button
-                className="secondary"
-                disabled={Boolean(busy)}
-                onClick={() => void run('pause', () => api.controlJob(id, 'pause'))}
-              >
-                Pause
-              </button>
-            )}
-            <button
-              className="secondary"
-              disabled={Boolean(busy)}
-              onClick={() => void run('stop', () => api.controlJob(id, 'stop'))}
-            >
-              Stop
-            </button>
-          </div>
-        </div>
-      )}
-      {design.status === 'failed' && (
-        <div className="panel status-panel failed">
-          <div>
-            <strong>Generation failed</strong>
-            <p>{design.failureMessage ?? 'Processing failed.'}</p>
-          </div>
-          <button
-            className="primary"
-            disabled={Boolean(busy)}
-            onClick={() =>
-              void run('retry', () => (design.output ? api.regenerate(id) : api.queue(id)))
-            }
-          >
-            Retry generation <span>↻</span>
-          </button>
-        </div>
-      )}
-      {design.status === 'cancelled' && (
-        <div className="panel status-panel">
-          <div>
-            <strong>Generation stopped</strong>
-            <p>You can retry generation when you’re ready.</p>
-          </div>
-          <button
-            className="primary"
-            disabled={Boolean(busy)}
-            onClick={() =>
-              void run('retry', () => (design.output ? api.regenerate(id) : api.queue(id)))
-            }
-          >
-            Retry generation <span>↻</span>
-          </button>
-        </div>
-      )}
-      {design.status === 'draft' && (
-        <div className="panel status-panel">
-          <div>
-            <strong>Draft</strong>
-            <p>
-              {design.assets.length
-                ? 'The mockup is uploaded. Start generation when the brief is ready.'
-                : 'Upload a mockup to generate cutouts.'}
-            </p>
-          </div>
-          {design.assets.length > 0 && (
-            <button
-              className="primary"
-              disabled={Boolean(busy)}
-              onClick={() => void run('queue', () => api.queue(id))}
-            >
-              Generate cutouts <span>↗</span>
-            </button>
-          )}
-        </div>
-      )}
-      {design.review && !active && (
-        <div className={`panel status-panel review-${design.review.decision}`}>
-          <div>
-            <strong>
-              {design.review.decision === 'approved'
-                ? 'Approved for printing'
-                : 'Revision requested'}
-            </strong>
-            <p>
-              {design.review.note || 'No note.'} — {design.review.by},{' '}
-              {formatDate(design.review.at)}
-            </p>
-          </div>
-        </div>
-      )}
-      {design.output && !design.output.layeredPieces && !active && (
-        <div className="note">
-          <span>ⓘ</span>
-          <span>
-            Pieces could not be separated automatically on this version, so the PSD holds the full
-            sheet as one layer. Regenerating usually fixes this.
-          </span>
-        </div>
-      )}
+      <NextStep
+        design={design}
+        reviewer={reviewer}
+        busy={Boolean(busy)}
+        run={run}
+        onModal={setModal}
+        onReviewPieces={reviewPieces}
+        onDownload={download}
+        onOpenPdf={openPdf}
+      />
 
       <div className="detail-grid">
-        <section className="panel preview-panel">
-          <div className="tabs" role="tablist">
-            <button
-              role="tab"
-              aria-selected={tab === 'sheet'}
-              className={tab === 'sheet' ? 'active' : ''}
-              onClick={() => setTab('sheet')}
-            >
-              Cutout sheet
-            </button>
-            <button
-              role="tab"
-              aria-selected={tab === 'original'}
-              className={tab === 'original' ? 'active' : ''}
-              onClick={() => setTab('original')}
-            >
-              Original mockup
-            </button>
-          </div>
-          <div className="preview-frame">
-            {tab === 'sheet' ? (
-              design.output ? (
-                <AuthedImage
-                  designId={id}
-                  type="preview"
-                  version={design.output.version}
-                  alt={`Cutout sheet for ${design.title}`}
-                />
-              ) : (
-                <div className="preview-placeholder">
-                  {active
-                    ? 'The cutout sheet appears here when generation finishes.'
-                    : 'Not generated yet.'}
-                </div>
-              )
-            ) : original ? (
-              <AuthedImage
-                designId={id}
-                type="original"
-                alt={`Original mockup for ${design.title}`}
-              />
-            ) : (
-              <div className="preview-placeholder">No mockup uploaded.</div>
-            )}
-          </div>
-          <div className="preview-meta">
-            {tab === 'sheet' && design.output ? (
-              <>
-                <span>
-                  {design.output.width} × {design.output.height} px
-                  {design.output.dpi ? ` · ${design.output.dpi} DPI` : ''}
-                </span>
-                <span>
-                  <button className="text-button" onClick={() => void download('preview')}>
-                    PNG ↓
-                  </button>
-                  <button className="text-button" onClick={() => void download('pdf')}>
-                    PDF ↓
-                  </button>
-                </span>
-              </>
-            ) : original ? (
-              <>
-                <span>
-                  {original.originalName} · {formatBytes(original.size)}
-                  {original.width ? ` · ${original.width} × ${original.height} px` : ''}
-                </span>
-                <button className="text-button" onClick={() => void download('original')}>
-                  Original ↓
-                </button>
-              </>
-            ) : null}
-          </div>
-        </section>
+        <PreviewCard design={design} onDownload={download} />
 
-        <aside className="side-column">
-          <section className="panel">
-            <div className="panel-title">
-              <h2>Actions</h2>
-            </div>
-            <div className="action-list">
-              {design.output && !active && (
-                <button className="secondary" onClick={() => setModal('regenerate')}>
-                  Regenerate new version
-                </button>
-              )}
-              {reviewer && design.output && !active && design.status !== 'approved' && (
-                <button
-                  className="approve"
-                  disabled={Boolean(busy)}
-                  onClick={() => void run('approve', () => api.review(id, 'approved'))}
+        <div className="detail-side">
+          <Card title="Print files" description="Everything your printer needs.">
+            {hasFiles ? (
+              <ul className="file-list">
+                <FileRow
+                  icon="layers"
+                  name="Photoshop file (PSD)"
+                  text={
+                    design.output?.layeredPieces
+                      ? `${design.output.pieceCount} pieces, each on its own named layer.`
+                      : 'The full sheet on one layer.'
+                  }
                 >
-                  Approve for printing ✓
+                  <button className="btn btn-secondary btn-sm" onClick={() => void download('psd')}>
+                    <Icon name="download" />
+                    Download
+                  </button>
+                </FileRow>
+                <FileRow
+                  icon="printer"
+                  name="Print PDF"
+                  text="Full sheet plus one page per piece. Opens on any computer."
+                >
+                  <button className="btn btn-secondary btn-sm" onClick={() => void openPdf()}>
+                    Open
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Download PDF"
+                    aria-label="Download PDF"
+                    onClick={() => void download('pdf')}
+                  >
+                    <Icon name="download" />
+                  </button>
+                </FileRow>
+                <FileRow icon="image" name="Cutout sheet (PNG)" text="A flat image of all pieces.">
+                  <button
+                    className="icon-btn"
+                    title="Download PNG"
+                    aria-label="Download PNG"
+                    onClick={() => void download('preview')}
+                  >
+                    <Icon name="download" />
+                  </button>
+                </FileRow>
+              </ul>
+            ) : (
+              <p className="muted">
+                {active
+                  ? 'Files will appear here as soon as generation finishes.'
+                  : 'No files yet. Generate the cutouts to create them.'}
+              </p>
+            )}
+          </Card>
+
+          <Card
+            title="Order details"
+            actions={
+              !active && (
+                <button className="btn btn-ghost btn-sm" onClick={() => setModal('edit')}>
+                  <Icon name="edit" />
+                  Edit
                 </button>
+              )
+            }
+          >
+            <dl className="details">
+              <dt>Garment</dt>
+              <dd>{design.garmentType}</dd>
+              <dt>Order number</dt>
+              <dd>{design.orderReference || <span className="muted">Not set</span>}</dd>
+              {original && (
+                <>
+                  <dt>Mockup</dt>
+                  <dd>
+                    <button className="link-btn" onClick={() => void download('original')}>
+                      {original.originalName}
+                    </button>
+                    <small>
+                      {formatBytes(original.size)}
+                      {original.width ? ` · ${original.width}×${original.height} px` : ''}
+                    </small>
+                  </dd>
+                </>
               )}
-              {reviewer && design.output && !active && design.status !== 'revision-requested' && (
-                <button className="secondary" onClick={() => setModal('revision')}>
-                  Request revision
-                </button>
+              {reviewer && (
+                <>
+                  <dt>Customer</dt>
+                  <dd className="mono">{design.customerId}</dd>
+                </>
               )}
-              {!active && (
-                <button className="secondary" onClick={() => setModal('edit')}>
-                  Edit details
-                </button>
-              )}
+            </dl>
+            <div className="brief-block">
+              <span className="brief-label">Production details</span>
+              <p className="brief">{design.prompt || <span className="muted">None given.</span>}</p>
             </div>
-          </section>
-          <section className="panel">
-            <div className="panel-title">
-              <h2>Brief</h2>
-            </div>
-            <p className="brief">{design.prompt}</p>
-          </section>
-        </aside>
+          </Card>
+        </div>
       </div>
 
-      {design.output && (
-        <PiecesPanel
-          design={design}
-          editable={Boolean(canEditPieces)}
-          onSaved={setDesign}
-          onError={setError}
-        />
-      )}
-
-      {design.versions && design.versions.length > 0 && (
-        <section className="panel table-panel">
-          <div className="panel-title">
-            <h2>Versions</h2>
-            <span className="muted">Earlier versions are kept and stay downloadable.</span>
-          </div>
-          <table className="data-table compact">
-            <thead>
-              <tr>
-                <th>Version</th>
-                <th>Source</th>
-                <th>Pieces</th>
-                <th>Generated</th>
-                <th>Files</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...design.versions].reverse().map((v) => (
-                <tr key={v.version}>
-                  <td>
-                    v{v.version}
-                    {v.version === design.output?.version && <span className="tag">current</span>}
-                  </td>
-                  <td>
-                    {v.reason === 'rebuilt'
-                      ? 'Rebuilt with reviewed piece names'
-                      : v.reason === 'regenerated'
-                        ? 'Regenerated by AI'
-                        : 'First generation'}
-                  </td>
-                  <td>{v.layeredPieces ? v.pieceCount : 'Single layer'}</td>
-                  <td>{formatDate(v.generatedAt)}</td>
-                  <td className="row-actions">
-                    <button className="text-button" onClick={() => void download('psd', v.version)}>
-                      PSD
-                    </button>
-                    <button className="text-button" onClick={() => void download('pdf', v.version)}>
-                      PDF
-                    </button>
-                    <button
-                      className="text-button"
-                      onClick={() => void download('preview', v.version)}
-                    >
-                      PNG
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
-
-      {design.output && (
-        <SharesPanel
-          design={design}
-          onChange={setDesign}
-          onError={setError}
-          onCreate={() => setModal('share')}
-        />
-      )}
-
-      <ActivityTimeline designId={id} refreshKey={design.updatedAt} />
+      <div className="card section-tabs-card" ref={sectionsRef}>
+        <div className="tabs tabs-underline" role="tablist">
+          {(
+            [
+              ['pieces', 'Pieces', design.components?.length ?? 0],
+              ['versions', 'Versions', design.versions?.length ?? 0],
+              ['shares', 'Printer links', design.shares?.length ?? 0],
+              ['activity', 'Activity', null],
+            ] as Array<[Section, string, number | null]>
+          ).map(([key, label, count]) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={section === key}
+              className={section === key ? 'active' : ''}
+              onClick={() => setSection(key)}
+            >
+              {label}
+              {count !== null && <span className="count">{count}</span>}
+            </button>
+          ))}
+        </div>
+        {section === 'pieces' && (
+          <PiecesSection
+            design={design}
+            editable={reviewer && hasFiles && !active}
+            editing={editingPieces}
+            setEditing={setEditingPieces}
+            onSaved={setDesign}
+            onError={setError}
+          />
+        )}
+        {section === 'versions' && <VersionsSection design={design} onDownload={download} />}
+        {section === 'shares' && (
+          <SharesSection
+            design={design}
+            onChange={setDesign}
+            onError={setError}
+            onCreate={() => setModal('share')}
+          />
+        )}
+        {section === 'activity' && <ActivitySection designId={id} refreshKey={design.updatedAt} />}
+      </div>
 
       {modal === 'share' && (
         <ShareModal design={design} onClose={() => setModal(null)} onCreated={setDesign} />
@@ -497,22 +383,475 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
           }}
         />
       )}
+    </>
+  );
+}
+
+// ---------- Workflow stepper ----------
+
+function WorkflowSteps({ design, liveShares }: { design: GarmentDesign; liveShares: number }) {
+  const steps = ['Upload mockup', 'Generate cutouts', 'Review & approve', 'Send to printer'];
+  let current = 0;
+  if (design.assets.length) current = 1;
+  if (design.output && !isActive(design.status)) current = 2;
+  if (design.status === 'approved') current = 3;
+  const complete = design.status === 'approved' && liveShares > 0;
+  const failed = current === 1 && (design.status === 'failed' || design.status === 'cancelled');
+
+  return (
+    <ol className="workflow" aria-label="Progress">
+      {steps.map((label, index) => {
+        const state =
+          complete || index < current
+            ? 'done'
+            : index === current
+              ? failed
+                ? 'error'
+                : 'current'
+              : 'todo';
+        return (
+          <li key={label} className={`workflow-step ${state}`}>
+            <span className="workflow-dot">
+              {state === 'done' ? (
+                <Icon name="check" size={13} />
+              ) : state === 'error' ? (
+                '!'
+              ) : (
+                index + 1
+              )}
+            </span>
+            <span className="workflow-label">{label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// ---------- "What to do now" card ----------
+
+function NextStep({
+  design,
+  reviewer,
+  busy,
+  run,
+  onModal,
+  onReviewPieces,
+  onDownload,
+  onOpenPdf,
+}: {
+  design: GarmentDesign;
+  reviewer: boolean;
+  busy: boolean;
+  run: (label: string, action: () => Promise<GarmentDesign | void>) => Promise<void>;
+  onModal: (modal: ModalName) => void;
+  onReviewPieces: () => void;
+  onDownload: (type: FileType) => Promise<void>;
+  onOpenPdf: () => Promise<void>;
+}) {
+  const id = design._id;
+  const flagged = (design.components ?? []).filter((c) => c.reviewRequired).length;
+  const retry = () => run('retry', () => (design.output ? api.regenerate(id) : api.queue(id)));
+
+  let tone: Tone = 'info';
+  let title = '';
+  let text: ReactNode = null;
+  let actions: ReactNode = null;
+  let extra: ReactNode = null;
+
+  switch (design.status) {
+    case 'draft':
+      if (!design.assets.length) {
+        tone = 'warning';
+        title = 'Upload the mockup to continue';
+        text = 'This design has no image yet. Add the garment mockup, then generate the cutouts.';
+        actions = (
+          <label className="btn btn-primary file-btn">
+            <Icon name="upload" />
+            Upload mockup
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              disabled={busy}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void run('upload', () => api.upload(id, file));
+              }}
+            />
+          </label>
+        );
+      } else {
+        title = 'Ready to generate';
+        text =
+          'The mockup is uploaded. Check the production details on this page, then start generating the cutout pieces.';
+        actions = (
+          <button
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void run('queue', () => api.queue(id))}
+          >
+            <Icon name="sparkle" />
+            Generate cutouts
+          </button>
+        );
+      }
+      break;
+    case 'queued':
+    case 'processing':
+    case 'paused':
+      tone = 'progress';
+      title = design.status === 'paused' ? 'Generation paused' : 'Generating your cutouts';
+      text =
+        design.status === 'paused'
+          ? null
+          : 'You can leave this page. Work continues in the background and this page updates on its own.';
+      extra = <JobProgress design={design} />;
+      actions = (
+        <>
+          {design.status === 'paused' ? (
+            <button
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => void run('resume', () => api.controlJob(id, 'resume'))}
+            >
+              <Icon name="play" />
+              Resume
+            </button>
+          ) : (
+            <button
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => void run('pause', () => api.controlJob(id, 'pause'))}
+            >
+              <Icon name="pause" />
+              Pause
+            </button>
+          )}
+          <button
+            className="btn btn-ghost danger"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm('Stop generating? You can start again later.'))
+                void run('stop', () => api.controlJob(id, 'stop'));
+            }}
+          >
+            <Icon name="stop" />
+            Stop
+          </button>
+        </>
+      );
+      break;
+    case 'failed':
+      tone = 'danger';
+      title = 'Generation failed';
+      text = (
+        <>
+          {design.failureMessage ?? 'Something went wrong while generating the cutouts.'} Try again,
+          or edit the production details first if the brief may be the cause.
+        </>
+      );
+      actions = (
+        <button className="btn btn-primary" disabled={busy} onClick={() => void retry()}>
+          <Icon name="refresh" />
+          Try again
+        </button>
+      );
+      break;
+    case 'cancelled':
+      tone = 'neutral';
+      title = 'Generation stopped';
+      text = 'Nothing was lost. Start again whenever you are ready.';
+      actions = (
+        <button className="btn btn-primary" disabled={busy} onClick={() => void retry()}>
+          <Icon name="refresh" />
+          Start again
+        </button>
+      );
+      break;
+    case 'ready-for-review':
+      if (reviewer) {
+        title = 'Check the pieces, then approve';
+        text = (
+          <>
+            Compare the cutout sheet with the original mockup.{' '}
+            {flagged
+              ? `${flagged} ${flagged === 1 ? 'piece needs' : 'pieces need'} a name check.`
+              : 'All pieces are confirmed.'}{' '}
+            If anything is wrong, request changes or regenerate.
+          </>
+        );
+        actions = (
+          <>
+            <button
+              className="btn btn-success"
+              disabled={busy}
+              onClick={() => void run('approve', () => api.review(id, 'approved'))}
+            >
+              <Icon name="check" />
+              Approve for print
+            </button>
+            {flagged > 0 && (
+              <button className="btn btn-secondary" onClick={onReviewPieces}>
+                Check pieces
+              </button>
+            )}
+            <button className="btn btn-ghost" onClick={() => onModal('revision')}>
+              Request changes
+            </button>
+          </>
+        );
+      } else {
+        title = 'Your files are ready and waiting for approval';
+        text =
+          'A reviewer will check the pieces before printing. You can already download the files or send them to your printer.';
+        actions = (
+          <>
+            <button className="btn btn-primary" onClick={() => onModal('share')}>
+              <Icon name="share" />
+              Share with printer
+            </button>
+            <button className="btn btn-ghost" onClick={() => onModal('regenerate')}>
+              <Icon name="refresh" />
+              Regenerate
+            </button>
+          </>
+        );
+      }
+      break;
+    case 'revision-requested':
+      tone = 'warning';
+      title = 'Changes requested';
+      text = (
+        <>
+          {design.review?.note ? (
+            <q className="review-note">{design.review.note}</q>
+          ) : (
+            'A reviewer asked for changes.'
+          )}
+          {design.review && (
+            <small className="review-by">
+              {design.review.by} · {formatDate(design.review.at)}
+            </small>
+          )}
+        </>
+      );
+      actions = (
+        <>
+          <button className="btn btn-primary" onClick={() => onModal('regenerate')}>
+            <Icon name="refresh" />
+            Regenerate with changes
+          </button>
+          {reviewer && (
+            <button
+              className="btn btn-ghost"
+              disabled={busy}
+              onClick={() => void run('approve', () => api.review(id, 'approved'))}
+            >
+              Approve as is
+            </button>
+          )}
+        </>
+      );
+      break;
+    case 'approved':
+      tone = 'success';
+      title = 'Approved for print';
+      text = (
+        <>
+          Send the files to your printer with a secure link, or download them yourself.
+          {design.review?.note && <q className="review-note">{design.review.note}</q>}
+        </>
+      );
+      actions = (
+        <>
+          <button className="btn btn-primary" onClick={() => onModal('share')}>
+            <Icon name="share" />
+            Share with printer
+          </button>
+          <button className="btn btn-secondary" onClick={() => void onOpenPdf()}>
+            <Icon name="printer" />
+            Print PDF
+          </button>
+          <button className="btn btn-ghost" onClick={() => void onDownload('psd')}>
+            <Icon name="download" />
+            PSD
+          </button>
+        </>
+      );
+      break;
+  }
+
+  return (
+    <section className={`next-step tone-${tone}`} aria-live="polite">
+      <div className="next-step-main">
+        <span className="next-step-label">Next step</span>
+        <h2>{title}</h2>
+        {text && <div className="next-step-text">{text}</div>}
+        {extra}
+      </div>
+      {actions && <div className="next-step-actions">{actions}</div>}
+      {design.output && !design.output.layeredPieces && !isActive(design.status) && (
+        <Alert tone="warning">
+          The pieces could not be separated on this version, so the PSD has the whole sheet on one
+          layer. Regenerating usually fixes this.
+        </Alert>
+      )}
+      {design.output && !isActive(design.status) && design.status !== 'revision-requested' && (
+        <button className="link-btn next-step-more" onClick={() => onModal('regenerate')}>
+          Not right? Regenerate a new version
+        </button>
+      )}
     </section>
   );
 }
 
-function PiecesPanel({
+// ---------- Preview ----------
+
+function PreviewCard({
+  design,
+  onDownload,
+}: {
+  design: GarmentDesign;
+  onDownload: (type: FileType) => Promise<void>;
+}) {
+  const [tab, setTab] = useState<'sheet' | 'original'>(design.output ? 'sheet' : 'original');
+  const [zoom, setZoom] = useState(false);
+  const hasOutput = Boolean(design.output);
+  const original = design.assets[design.assets.length - 1];
+  useEffect(() => {
+    if (hasOutput) setTab('sheet');
+  }, [hasOutput]);
+
+  return (
+    <section className="card preview-card">
+      <header className="preview-head">
+        <div className="segmented" role="tablist">
+          <button
+            role="tab"
+            aria-selected={tab === 'sheet'}
+            className={tab === 'sheet' ? 'active' : ''}
+            onClick={() => setTab('sheet')}
+          >
+            Cutout sheet
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === 'original'}
+            className={tab === 'original' ? 'active' : ''}
+            onClick={() => setTab('original')}
+          >
+            Original mockup
+          </button>
+        </div>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={() => setZoom((z) => !z)}
+          disabled={tab === 'sheet' ? !hasOutput : !original}
+        >
+          <Icon name="zoom" />
+          {zoom ? 'Fit to view' : 'Actual size'}
+        </button>
+      </header>
+      <div className={`preview-stage ${zoom ? 'zoomed' : ''}`}>
+        {tab === 'sheet' ? (
+          design.output ? (
+            <AuthedImage
+              designId={design._id}
+              type="preview"
+              version={design.output.version}
+              alt={`Cutout sheet for ${design.title}`}
+            />
+          ) : (
+            <div className="preview-placeholder">
+              <Icon name="layers" size={28} />
+              <span>
+                {isActive(design.status)
+                  ? 'The cutout sheet will appear here when generation finishes.'
+                  : 'No cutout sheet yet.'}
+              </span>
+            </div>
+          )
+        ) : original ? (
+          <AuthedImage
+            designId={design._id}
+            type="original"
+            alt={`Original mockup for ${design.title}`}
+          />
+        ) : (
+          <div className="preview-placeholder">
+            <Icon name="image" size={28} />
+            <span>No mockup uploaded.</span>
+          </div>
+        )}
+      </div>
+      <footer className="preview-foot">
+        {tab === 'sheet' && design.output ? (
+          <>
+            <span>
+              {design.output.width} × {design.output.height} px
+              {design.output.dpi ? ` · ${design.output.dpi} DPI` : ''}
+            </span>
+            <button className="link-btn" onClick={() => void onDownload('preview')}>
+              Download PNG
+            </button>
+          </>
+        ) : tab === 'original' && original ? (
+          <>
+            <span>{original.originalName}</span>
+            <button className="link-btn" onClick={() => void onDownload('original')}>
+              Download original
+            </button>
+          </>
+        ) : (
+          <span />
+        )}
+      </footer>
+    </section>
+  );
+}
+
+function FileRow({
+  icon,
+  name,
+  text,
+  children,
+}: {
+  icon: IconName;
+  name: string;
+  text: string;
+  children: ReactNode;
+}) {
+  return (
+    <li className="file-row">
+      <span className="file-icon">
+        <Icon name={icon} />
+      </span>
+      <span className="file-text">
+        <strong>{name}</strong>
+        <small>{text}</small>
+      </span>
+      <span className="file-actions">{children}</span>
+    </li>
+  );
+}
+
+// ---------- Pieces ----------
+
+function PiecesSection({
   design,
   editable,
+  editing,
+  setEditing,
   onSaved,
   onError,
 }: {
   design: GarmentDesign;
   editable: boolean;
+  editing: boolean;
+  setEditing: (editing: boolean) => void;
   onSaved: (design: GarmentDesign) => void;
   onError: (message: string) => void;
 }) {
-  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<DesignComponent[]>(design.components ?? []);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
@@ -520,6 +859,7 @@ function PiecesPanel({
   }, [design.components, editing]);
   const pieces = design.components ?? [];
   const flagged = pieces.filter((p) => p.reviewRequired).length;
+  const isEditing = editing && editable;
 
   const update = (index: number, patch: Partial<DesignComponent>) =>
     setDraft((current) => current.map((p, i) => (i === index ? { ...p, ...patch } : p)));
@@ -545,55 +885,84 @@ function PiecesPanel({
     }
   }
 
+  if (!design.output) {
+    return (
+      <p className="section-empty">
+        Pieces are listed here after the cutouts are generated. Each piece becomes one layer in the
+        Photoshop file.
+      </p>
+    );
+  }
+  if (!pieces.length) {
+    return (
+      <p className="section-empty">
+        This version has no separate pieces. The PSD contains the whole sheet on one layer.
+      </p>
+    );
+  }
+
   return (
-    <section className="panel table-panel">
-      <div className="panel-title">
-        <h2>
-          Cutout pieces <span className="muted">({pieces.length})</span>
-        </h2>
-        <span className="muted">
-          {pieces.length
-            ? flagged
-              ? `${flagged} need review · orange layers in the PSD`
-              : 'All pieces confirmed'
-            : 'No separate pieces on this version'}
-        </span>
-        {editable && pieces.length > 0 && !editing && (
-          <button className="secondary" onClick={() => setEditing(true)}>
-            Review pieces
+    <div>
+      <div className="section-intro">
+        <p>
+          Each row is one layer in the Photoshop file.{' '}
+          {flagged ? (
+            <>
+              <strong>
+                {flagged} {flagged === 1 ? 'piece needs' : 'pieces need'} checking
+              </strong>{' '}
+              (orange layers in the PSD).
+            </>
+          ) : (
+            'All pieces are confirmed (green layers in the PSD).'
+          )}
+        </p>
+        {editable && !isEditing && (
+          <button className="btn btn-secondary btn-sm" onClick={() => setEditing(true)}>
+            <Icon name="edit" />
+            Edit pieces
           </button>
         )}
       </div>
-      {pieces.length > 0 && (
-        <table className="data-table compact">
+      {isEditing && (
+        <Alert tone="info">
+          Rename each piece to match what it is, then tick “Confirmed”. Saving creates a new version
+          of the PSD and PDF. It does not use AI.
+        </Alert>
+      )}
+      <div className="table-wrap">
+        <table className="table table-compact">
           <thead>
             <tr>
               <th>#</th>
               <th>Layer name</th>
-              <th>Type</th>
-              <th>Size on sheet</th>
-              <th>Named by</th>
+              <th>Piece type</th>
+              <th className="hide-sm">Named by</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody>
-            {(editing ? draft : pieces).map((piece, index) => (
+            {(isEditing ? draft : pieces).map((piece, index) => (
               <tr key={piece._id}>
-                <td>{String(index + 1).padStart(2, '0')}</td>
+                <td className="muted">{String(index + 1).padStart(2, '0')}</td>
                 <td>
-                  {editing ? (
+                  {isEditing ? (
                     <input
+                      className="input-sm"
+                      aria-label={`Name of piece ${index + 1}`}
                       value={piece.label}
                       maxLength={80}
                       onChange={(e) => update(index, { label: e.target.value })}
                     />
                   ) : (
-                    piece.label
+                    <strong>{piece.label}</strong>
                   )}
                 </td>
                 <td>
-                  {editing ? (
+                  {isEditing ? (
                     <select
+                      className="input-sm"
+                      aria-label={`Type of piece ${index + 1}`}
                       value={piece.kind}
                       onChange={(e) =>
                         update(index, { kind: e.target.value as DesignComponent['kind'] })
@@ -609,17 +978,16 @@ function PiecesPanel({
                     (kindLabel[piece.kind] ?? piece.kind)
                   )}
                 </td>
-                <td>{piece.areaRatio ? `${(piece.areaRatio * 100).toFixed(1)}%` : '—'}</td>
-                <td>
+                <td className="hide-sm muted">
                   {piece.labelSource === 'reviewer'
                     ? 'Reviewer'
                     : piece.labelSource === 'ai'
-                      ? `AI${piece.confidence !== undefined ? ` · ${Math.round(piece.confidence * 100)}%` : ''}`
-                      : 'Auto'}
+                      ? `AI${piece.confidence !== undefined ? ` (${Math.round(piece.confidence * 100)}% sure)` : ''}`
+                      : 'Automatic'}
                 </td>
                 <td>
-                  {editing ? (
-                    <label className="checkbox inline">
+                  {isEditing ? (
+                    <label className="checkbox checkbox-inline">
                       <input
                         type="checkbox"
                         checked={!piece.reviewRequired}
@@ -628,41 +996,116 @@ function PiecesPanel({
                       Confirmed
                     </label>
                   ) : piece.reviewRequired ? (
-                    <span className="tag warn">Needs review</span>
+                    <Tag tone="warning">Needs review</Tag>
                   ) : (
-                    <span className="tag good">Confirmed</span>
+                    <Tag tone="success">Confirmed</Tag>
                   )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      )}
-      {editing && (
-        <div className="panel-footer">
-          <span className="muted">
-            Saving rebuilds the PSD and PDF as a new version. No AI call.
-          </span>
-          <button className="secondary" disabled={saving} onClick={() => setEditing(false)}>
-            Cancel
-          </button>
+      </div>
+      {isEditing && (
+        <div className="section-footer">
           <button
-            className="secondary"
+            className="btn btn-ghost"
             disabled={saving}
             onClick={() => setDraft((d) => d.map((p) => ({ ...p, reviewRequired: false })))}
           >
             Confirm all
           </button>
-          <button className="primary" disabled={saving} onClick={() => void save()}>
-            {saving ? 'Rebuilding…' : 'Save and rebuild PSD'}
+          <span className="spacer" />
+          <button className="btn btn-secondary" disabled={saving} onClick={() => setEditing(false)}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={saving} onClick={() => void save()}>
+            {saving ? 'Saving…' : 'Save and rebuild files'}
           </button>
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
-function SharesPanel({
+// ---------- Versions ----------
+
+function VersionsSection({
+  design,
+  onDownload,
+}: {
+  design: GarmentDesign;
+  onDownload: (type: FileType, version?: number) => Promise<void>;
+}) {
+  const versions = [...(design.versions ?? [])].reverse();
+  if (!versions.length)
+    return <p className="section-empty">Each generation or rebuild is saved here as a version.</p>;
+  return (
+    <div>
+      <p className="section-intro-text">
+        Every version is kept, so you can always go back to earlier files.
+      </p>
+      <div className="table-wrap">
+        <table className="table table-compact">
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>How it was made</th>
+              <th className="hide-sm">Pieces</th>
+              <th className="hide-sm">Date</th>
+              <th className="col-actions">Download</th>
+            </tr>
+          </thead>
+          <tbody>
+            {versions.map((v) => (
+              <tr key={v.version}>
+                <td>
+                  <strong>v{v.version}</strong>{' '}
+                  {v.version === design.output?.version && <Tag tone="info">Current</Tag>}
+                </td>
+                <td>
+                  {v.reason === 'rebuilt'
+                    ? 'Rebuilt after piece review'
+                    : v.reason === 'regenerated'
+                      ? 'Regenerated by AI'
+                      : 'First generation'}
+                </td>
+                <td className="hide-sm">{v.layeredPieces ? v.pieceCount : 'Single layer'}</td>
+                <td className="hide-sm">{formatDate(v.generatedAt)}</td>
+                <td className="col-actions">
+                  <div className="btn-group">
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void onDownload('psd', v.version)}
+                    >
+                      PSD
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void onDownload('pdf', v.version)}
+                    >
+                      PDF
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void onDownload('preview', v.version)}
+                    >
+                      PNG
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Printer links ----------
+
+function SharesSection({
   design,
   onChange,
   onError,
@@ -674,76 +1117,157 @@ function SharesPanel({
   onCreate: () => void;
 }) {
   const shares = [...(design.shares ?? [])].reverse();
-  const now = Date.now();
   async function revoke(shareId: string) {
-    if (!window.confirm('Revoke this link? Anyone using it will lose access immediately.')) return;
+    if (!window.confirm('Turn off this link? Anyone who has it will lose access straight away.'))
+      return;
     try {
       onChange(await api.revokeShare(design._id, shareId));
     } catch (e) {
-      onError(errorText(e, 'Could not revoke the link.'));
+      onError(errorText(e, 'Could not turn off the link.'));
     }
   }
   return (
-    <section className="panel table-panel">
-      <div className="panel-title">
-        <h2>Share links</h2>
-        <span className="muted">Printers open these without an account.</span>
-        <button className="secondary" onClick={onCreate}>
-          New link
-        </button>
+    <div>
+      <div className="section-intro">
+        <p>
+          Printers open these links without an account. You can see how often each was opened and
+          turn it off at any time.
+        </p>
+        {design.output && (
+          <button className="btn btn-secondary btn-sm" onClick={onCreate}>
+            <Icon name="plus" />
+            New link
+          </button>
+        )}
       </div>
       {shares.length ? (
-        <table className="data-table compact">
-          <thead>
-            <tr>
-              <th>Label</th>
-              <th>Created</th>
-              <th>Expires</th>
-              <th>PSD</th>
-              <th>Opens</th>
-              <th>Last opened</th>
-              <th>Status</th>
-              <th aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>
-            {shares.map((share) => {
-              const state = share.revokedAt
-                ? 'Revoked'
-                : new Date(share.expiresAt).getTime() < now
-                  ? 'Expired'
-                  : 'Active';
-              return (
-                <tr key={share._id}>
-                  <td>{share.label || 'Untitled link'}</td>
-                  <td>{formatDate(share.createdAt)}</td>
-                  <td>{formatDate(share.expiresAt)}</td>
-                  <td>{share.allowPsd ? 'Yes' : 'No'}</td>
-                  <td>{share.accessCount}</td>
-                  <td>{share.lastAccessedAt ? timeAgo(share.lastAccessedAt) : '—'}</td>
-                  <td>
-                    <span className={`tag ${state === 'Active' ? 'good' : ''}`}>{state}</span>
-                  </td>
-                  <td className="row-actions">
-                    {state === 'Active' && (
-                      <button className="text-button danger" onClick={() => void revoke(share._id)}>
-                        Revoke
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="table-wrap">
+          <table className="table table-compact">
+            <thead>
+              <tr>
+                <th>Sent to</th>
+                <th>Status</th>
+                <th className="hide-sm">Expires</th>
+                <th className="hide-sm">Includes PSD</th>
+                <th>Opened</th>
+                <th className="col-actions">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {shares.map((share) => {
+                const state = share.revokedAt
+                  ? 'Turned off'
+                  : new Date(share.expiresAt).getTime() < Date.now()
+                    ? 'Expired'
+                    : 'Active';
+                return (
+                  <tr key={share._id}>
+                    <td>
+                      <strong>{share.label || 'Unnamed link'}</strong>
+                      <small className="cell-sub">Created {formatDate(share.createdAt)}</small>
+                    </td>
+                    <td>
+                      <Tag tone={state === 'Active' ? 'success' : 'neutral'}>{state}</Tag>
+                    </td>
+                    <td className="hide-sm">{formatDate(share.expiresAt)}</td>
+                    <td className="hide-sm">{share.allowPsd ? 'Yes' : 'No'}</td>
+                    <td>
+                      {share.accessCount} {share.accessCount === 1 ? 'time' : 'times'}
+                      {share.lastAccessedAt && (
+                        <small className="cell-sub">Last {timeAgo(share.lastAccessedAt)}</small>
+                      )}
+                    </td>
+                    <td className="col-actions">
+                      {state === 'Active' && (
+                        <button
+                          className="btn btn-ghost btn-sm danger"
+                          onClick={() => void revoke(share._id)}
+                        >
+                          Turn off
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <p className="muted pad">
-          No share links yet. Create one to send the files to your printer.
+        <p className="section-empty">
+          {design.output
+            ? 'No links yet. Create one to send the files to your printer.'
+            : 'You can share files with your printer once they are generated.'}
         </p>
       )}
-    </section>
+    </div>
   );
 }
+
+// ---------- Activity ----------
+
+function ActivitySection({ designId, refreshKey }: { designId: string; refreshKey: string }) {
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<ActivityPage | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .designActivities(designId, { page, pageSize: 10 })
+      .then((result) => !cancelled && setData(result))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [designId, page, refreshKey]);
+  return (
+    <div>
+      <div className="section-intro">
+        <p>Everything that happened to this design, newest first.</p>
+        <a className="btn btn-ghost btn-sm" href={`#/activity?designId=${designId}`}>
+          Open in activity log
+          <Icon name="external" />
+        </a>
+      </div>
+      {data?.items.length ? (
+        <ol className="timeline">
+          {data.items.map((a) => (
+            <li key={a._id} className={`tone-${actionTone(a.action)}`}>
+              <span className="timeline-dot" />
+              <div>
+                <strong>{actionLabel[a.action] ?? a.action}</strong>
+                <p>{a.message}</p>
+                <small>
+                  {a.actorType === 'user'
+                    ? `${a.actorId}${a.actorRole ? ` (${a.actorRole})` : ''}`
+                    : a.actorType === 'system'
+                      ? 'System'
+                      : 'Printer link'}{' '}
+                  · <span title={formatDate(a.createdAt)}>{timeAgo(a.createdAt)}</span>
+                </small>
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="section-empty">{data ? 'No activity yet.' : 'Loading…'}</p>
+      )}
+      {data && data.totalPages > 1 && (
+        <Pagination
+          page={data.page}
+          totalPages={data.totalPages}
+          total={data.total}
+          pageSize={data.pageSize}
+          noun="events"
+          onPage={setPage}
+        />
+      )}
+    </div>
+  );
+}
+
+// ---------- Modals ----------
 
 function ShareModal({
   design,
@@ -780,46 +1304,62 @@ function ShareModal({
     }
   }
 
+  const message = `Hi, here are the print files for "${design.title}"${design.orderReference ? ` (order ${design.orderReference})` : ''}: ${link}`;
+
   return (
-    <Modal title="Share with printer" onClose={onClose}>
+    <Modal
+      title={link ? 'Link created' : 'Share with your printer'}
+      description={
+        link
+          ? undefined
+          : 'Create a secure link. Your printer can view, print and download the files without signing in.'
+      }
+      onClose={onClose}
+    >
       {link ? (
         <div className="modal-body">
-          <p>
-            Send this link to your printer. They can view the cutout sheet, print it, and download
-            the files without an account. Copy it now: for security it is shown only once.
-          </p>
+          <Alert tone="warning" title="Copy the link now">
+            For security it is shown only once. If you lose it, simply create a new one.
+          </Alert>
           <CopyField value={link} />
-          <div className="modal-actions">
-            <a className="secondary as-link" href={link} target="_blank" rel="noreferrer">
-              Open printer view ↗
-            </a>
+          <div className="share-channels">
             <a
-              className="secondary as-link"
-              href={`mailto:?subject=${encodeURIComponent(`Print files: ${design.title}`)}&body=${encodeURIComponent(`Print files for ${design.title}:\n${link}`)}`}
+              className="btn btn-secondary"
+              href={`mailto:?subject=${encodeURIComponent(`Print files: ${design.title}`)}&body=${encodeURIComponent(message)}`}
             >
-              Email link
+              <Icon name="mail" />
+              Send by email
             </a>
             <a
-              className="secondary as-link"
-              href={`https://wa.me/?text=${encodeURIComponent(`Print files for ${design.title}: ${link}`)}`}
+              className="btn btn-secondary"
+              href={`https://wa.me/?text=${encodeURIComponent(message)}`}
               target="_blank"
               rel="noreferrer"
             >
-              WhatsApp
+              Send on WhatsApp
             </a>
-            <button className="primary" onClick={onClose}>
+            <a className="btn btn-ghost" href={link} target="_blank" rel="noreferrer">
+              Preview what the printer sees
+              <Icon name="external" />
+            </a>
+          </div>
+          <div className="modal-actions">
+            <button className="btn btn-primary" onClick={onClose}>
               Done
             </button>
           </div>
         </div>
       ) : (
         <form className="modal-body" onSubmit={submit}>
-          <label>
-            Label <span className="optional">Optional, e.g. the printer's name</span>
-            <input value={label} maxLength={80} onChange={(e) => setLabel(e.target.value)} />
-          </label>
-          <label>
-            Link expires after
+          <Field label="Who is it for?" optional hint="Helps you tell links apart later.">
+            <input
+              value={label}
+              maxLength={80}
+              placeholder="e.g. City Print Co."
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </Field>
+          <Field label="Link stays open for">
             <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
               {[1, 3, 7, 14, 30, 90].map((d) => (
                 <option key={d} value={d}>
@@ -827,21 +1367,30 @@ function ShareModal({
                 </option>
               ))}
             </select>
-          </label>
+          </Field>
           <label className="checkbox">
             <input
               type="checkbox"
               checked={allowPsd}
               onChange={(e) => setAllowPsd(e.target.checked)}
             />
-            Include the editable Photoshop file (PDF and PNG are always included)
+            <span>
+              <strong>Include the editable Photoshop file</strong>
+              <small>The print PDF and PNG image are always included.</small>
+            </span>
           </label>
+          {design.status !== 'approved' && (
+            <Alert tone="warning">
+              This design is not approved yet. The printer will see a “check before printing”
+              notice.
+            </Alert>
+          )}
           <ErrorBanner message={error} />
           <div className="modal-actions">
-            <button type="button" className="secondary" onClick={onClose}>
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
               Cancel
             </button>
-            <button className="primary" disabled={busy}>
+            <button className="btn btn-primary" disabled={busy}>
               {busy ? 'Creating…' : 'Create link'}
             </button>
           </div>
@@ -866,6 +1415,10 @@ function RegenerateModal({
   const [error, setError] = useState('');
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!prompt.trim()) {
+      setError('Add the production details before regenerating.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -882,43 +1435,49 @@ function RegenerateModal({
       setBusy(false);
     }
   }
+  const nextVersion = (design.versions?.length ?? 0) + 1;
   return (
-    <Modal title="Regenerate a new version" onClose={onClose} wide>
-      <form className="modal-body" onSubmit={submit}>
-        <p className="muted">
-          This runs the AI again and creates version {(design.versions?.length ?? 0) + 1}. Current
-          files stay available.
-        </p>
+    <Modal
+      title="Regenerate the cutouts"
+      description={`AI draws the pieces again and saves them as version ${nextVersion}. The current files stay available.`}
+      onClose={onClose}
+      wide
+    >
+      <form className="modal-body" onSubmit={submit} noValidate>
         {design.review?.decision === 'revision-requested' && design.review.note && (
-          <div className="note">
-            <span>ⓘ</span>
-            <span>Reviewer note: {design.review.note}</span>
-          </div>
+          <Alert tone="warning" title="Requested changes">
+            {design.review.note}
+          </Alert>
         )}
-        <label>
-          Brief
+        <Field
+          label="Production details"
+          hint="Be specific about what was wrong, e.g. “sleeve stripes are missing” or “number must be 11”."
+        >
           <textarea
             rows={8}
             maxLength={4000}
-            required
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
-        </label>
-        <label>
-          New mockup <span className="optional">Optional, replaces the reference for this run</span>
+        </Field>
+        <Field
+          label="Use a different mockup"
+          optional
+          hint="Only if the original image was wrong or unclear."
+        >
           <input
             type="file"
             accept="image/png,image/jpeg,image/webp"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
           />
-        </label>
+        </Field>
         <ErrorBanner message={error} />
         <div className="modal-actions">
-          <button type="button" className="secondary" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="primary" disabled={busy}>
+          <button className="btn btn-primary" disabled={busy}>
+            <Icon name="refresh" />
             {busy ? 'Starting…' : 'Regenerate'}
           </button>
         </div>
@@ -937,32 +1496,36 @@ function RevisionModal({
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   return (
-    <Modal title="Request a revision" onClose={onClose}>
+    <Modal
+      title="Request changes"
+      description="The customer will see your note and can regenerate the cutouts."
+      onClose={onClose}
+    >
       <form
         className="modal-body"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!note.trim()) return;
           setBusy(true);
           void onSubmit(note.trim()).finally(() => setBusy(false));
         }}
       >
-        <label>
-          What needs to change?
+        <Field label="What needs to change?">
           <textarea
             rows={5}
             maxLength={2000}
             required
             value={note}
-            placeholder="e.g. Sleeve stripes are missing; number should be 11 not 17."
+            placeholder="e.g. Sleeve stripes are missing, and the number should be 11, not 17."
             onChange={(e) => setNote(e.target.value)}
           />
-        </label>
+        </Field>
         <div className="modal-actions">
-          <button type="button" className="secondary" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="primary" disabled={busy}>
-            Request revision
+          <button className="btn btn-primary" disabled={busy || !note.trim()}>
+            Send request
           </button>
         </div>
       </form>
@@ -1005,38 +1568,37 @@ function EditDetailsModal({
     }
   }
   return (
-    <Modal title="Edit details" onClose={onClose} wide>
+    <Modal title="Edit order details" onClose={onClose} wide>
       <form className="modal-body" onSubmit={submit}>
-        <label>
-          Design name
+        <Field label="Design name">
           <input
             required
             maxLength={120}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
-        </label>
-        <div className="two-col">
-          <label>
-            Garment type
+        </Field>
+        <div className="form-grid">
+          <Field label="Garment type">
             <input
               required
               maxLength={60}
               value={garmentType}
               onChange={(e) => setGarmentType(e.target.value)}
             />
-          </label>
-          <label>
-            Order reference
+          </Field>
+          <Field label="Order number" optional>
             <input
               maxLength={100}
               value={orderReference}
               onChange={(e) => setOrderReference(e.target.value)}
             />
-          </label>
+          </Field>
         </div>
-        <label>
-          Brief
+        <Field
+          label="Production details"
+          hint="Changes apply the next time you generate. Existing files stay as they are."
+        >
           <textarea
             rows={7}
             required
@@ -1044,79 +1606,17 @@ function EditDetailsModal({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
-          <span className="file-hint">
-            Changing the brief does not change existing files. Regenerate to apply it.
-          </span>
-        </label>
+        </Field>
         <ErrorBanner message={error} />
         <div className="modal-actions">
-          <button type="button" className="secondary" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="primary" disabled={busy}>
-            Save
+          <button className="btn btn-primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Save changes'}
           </button>
         </div>
       </form>
     </Modal>
-  );
-}
-
-function ActivityTimeline({ designId, refreshKey }: { designId: string; refreshKey: string }) {
-  const [page, setPage] = useState(1);
-  const [data, setData] = useState<ActivityPage | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .designActivities(designId, { page, pageSize: 10 })
-      .then((result) => !cancelled && setData(result))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [designId, page, refreshKey]);
-  return (
-    <section className="panel table-panel">
-      <div className="panel-title">
-        <h2>Activity</h2>
-        <a className="text-button" href={`#/activity?designId=${designId}`}>
-          Open in activity explorer ↗
-        </a>
-      </div>
-      {data?.items.length ? (
-        <ol className="timeline">
-          {data.items.map((a) => (
-            <li key={a._id} className={`tone-${actionTone(a.action)}`}>
-              <span className="timeline-dot" />
-              <div>
-                <strong>{actionLabel[a.action] ?? a.action}</strong>
-                <p>{a.message}</p>
-                <small>
-                  {a.actorType === 'user'
-                    ? `${a.actorId}${a.actorRole ? ` (${a.actorRole})` : ''}`
-                    : a.actorType === 'system'
-                      ? 'System'
-                      : 'Share link'}{' '}
-                  ·{' '}
-                  <span title={new Date(a.createdAt).toLocaleString()}>{timeAgo(a.createdAt)}</span>
-                </small>
-              </div>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <p className="muted pad">No activity yet.</p>
-      )}
-      {data && data.totalPages > 1 && (
-        <Pagination
-          page={data.page}
-          totalPages={data.totalPages}
-          total={data.total}
-          pageSize={data.pageSize}
-          noun="events"
-          onPage={setPage}
-        />
-      )}
-    </section>
   );
 }

@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, saveFile } from '../../api';
 import type { Query } from '../../api';
-import type { DesignPage, DesignStatus, Session } from '../../types';
-import { DESIGN_STATUSES } from '../../types';
+import type { DesignPage, Session } from '../../types';
 import {
   AuthedImage,
   EmptyState,
   ErrorBanner,
   JobProgress,
+  PageHeader,
   Pagination,
   StatusBadge,
 } from '../components';
+import { Icon } from '../icons';
 import type { Route } from '../lib';
 import {
+  STATUS_GROUPS,
   errorText,
-  formatDay,
+  formatDate,
   isActive,
   navigate,
-  statusLabel,
   timeAgo,
   useDebounced,
   useInterval,
@@ -25,13 +26,14 @@ import {
 } from '../lib';
 
 const SORT_OPTIONS = [
+  { value: '-updatedAt', label: 'Recently updated' },
   { value: '-createdAt', label: 'Newest first' },
   { value: 'createdAt', label: 'Oldest first' },
-  { value: '-updatedAt', label: 'Recently updated' },
-  { value: 'title', label: 'Title A–Z' },
-  { value: '-title', label: 'Title Z–A' },
-  { value: 'status', label: 'Status' },
+  { value: 'title', label: 'Name A–Z' },
+  { value: '-title', label: 'Name Z–A' },
 ];
+
+const FILTER_KEYS = ['q', 'view', 'garmentType', 'from', 'to', 'hasOutput'];
 
 export function DesignsPage({ route, session }: { route: Route; session: Session }) {
   const query = useQueryState(route);
@@ -42,18 +44,22 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [showMore, setShowMore] = useState(
+    Boolean(query.get('from') || query.get('to') || query.get('hasOutput')),
+  );
 
-  const status = query.get('status');
+  const view = query.get('view');
+  const group = STATUS_GROUPS.find((g) => g.key === view);
   const filters: Query = {
     page: Number(query.get('page', '1')) || 1,
     pageSize: Number(query.get('pageSize', '10')) || 10,
     q: query.get('q'),
-    status: status ? status.split(',') : undefined,
+    status: group?.statuses,
     garmentType: query.get('garmentType'),
     from: query.get('from'),
     to: query.get('to'),
     hasOutput: query.get('hasOutput'),
-    sort: query.get('sort', '-createdAt'),
+    sort: query.get('sort', '-updatedAt'),
   };
   const filterKey = JSON.stringify(filters);
 
@@ -81,12 +87,20 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
     void load();
   }, [load]);
   const hasActive = Boolean(data?.items.some((d) => isActive(d.status)));
-  useInterval(() => void load(true), 2500, hasActive);
+  useInterval(() => void load(true), 3000, hasActive);
 
-  const totalAll = Object.values(data?.statusCounts ?? {}).reduce((a, b) => a + (b ?? 0), 0);
-  const activeFilters = ['q', 'status', 'garmentType', 'from', 'to', 'hasOutput'].filter((key) =>
-    Boolean(query.get(key)),
-  ).length;
+  const counts = data?.statusCounts ?? {};
+  const totalAll = Object.values(counts).reduce((a, b) => a + (b ?? 0), 0);
+  const groupCount = (statuses: string[]) =>
+    statuses.reduce((sum, s) => sum + (counts[s as keyof typeof counts] ?? 0), 0);
+  const activeFilters = FILTER_KEYS.filter((key) => key !== 'view' && query.get(key)).length;
+
+  function clearFilters() {
+    setSearch('');
+    const params = new URLSearchParams();
+    if (view) params.set('view', view);
+    navigate(route.path, params, true);
+  }
 
   async function exportCsv() {
     setExporting(true);
@@ -107,233 +121,327 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
     }
   }
 
+  const isFirstRun = !loading && totalAll === 0 && activeFilters === 0;
+
   return (
-    <section className="explorer">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">RECORDS</div>
-          <h1>{reviewer ? 'All designs' : 'My designs'}</h1>
-          <p>Every mockup, its generated cutouts and Photoshop files, with full history.</p>
-        </div>
-        <div className="heading-actions">
-          <button className="secondary" disabled={exporting} onClick={() => void exportCsv()}>
-            {exporting ? 'Exporting…' : 'Export CSV'}
-          </button>
-          <a className="primary as-link" href="#/new">
-            New design <span>＋</span>
-          </a>
-        </div>
-      </div>
-
-      <div className="chips" role="tablist" aria-label="Filter by status">
-        <button
-          role="tab"
-          aria-selected={!status}
-          className={!status ? 'chip active' : 'chip'}
-          onClick={() => query.set({ status: undefined })}
-        >
-          All <span>{totalAll}</span>
-        </button>
-        {DESIGN_STATUSES.map((s: DesignStatus) => (
-          <button
-            key={s}
-            role="tab"
-            aria-selected={status === s}
-            className={status === s ? `chip active chip-${s}` : `chip chip-${s}`}
-            onClick={() => query.set({ status: status === s ? undefined : s })}
-          >
-            {statusLabel[s]} <span>{data?.statusCounts[s] ?? 0}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="toolbar">
-        <label className="search">
-          <span aria-hidden>⌕</span>
-          <input
-            type="search"
-            placeholder="Search title, order ref, brief or ID…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search designs"
-          />
-        </label>
-        <select
-          aria-label="Garment type"
-          value={query.get('garmentType')}
-          onChange={(e) => query.set({ garmentType: e.target.value })}
-        >
-          <option value="">All garment types</option>
-          {data?.garmentTypes.map((type) => (
-            <option key={type}>{type}</option>
-          ))}
-        </select>
-        <select
-          aria-label="Files"
-          value={query.get('hasOutput')}
-          onChange={(e) => query.set({ hasOutput: e.target.value })}
-        >
-          <option value="">Any files</option>
-          <option value="true">With PSD</option>
-          <option value="false">Without PSD</option>
-        </select>
-        <label className="date-field">
-          From
-          <input
-            type="date"
-            value={query.get('from')}
-            onChange={(e) => query.set({ from: e.target.value })}
-          />
-        </label>
-        <label className="date-field">
-          To
-          <input
-            type="date"
-            value={query.get('to')}
-            onChange={(e) => query.set({ to: e.target.value })}
-          />
-        </label>
-        <select
-          aria-label="Sort"
-          value={query.get('sort', '-createdAt')}
-          onChange={(e) => query.set({ sort: e.target.value })}
-        >
-          {SORT_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-        {activeFilters > 0 && (
-          <button
-            className="text-button"
-            onClick={() => {
-              setSearch('');
-              navigate(route.path, undefined, true);
-            }}
-          >
-            Clear filters ({activeFilters})
-          </button>
-        )}
-      </div>
-
-      <ErrorBanner message={error} onClose={() => setError('')} />
-
-      <div className={`table-wrap ${loading ? 'is-loading' : ''}`}>
-        {data && data.items.length > 0 ? (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Design</th>
-                <th>Status</th>
-                <th>Version</th>
-                <th>Pieces</th>
-                {reviewer && <th>Customer</th>}
-                <th>Created</th>
-                <th>Updated</th>
-                <th aria-label="Actions" />
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((d) => (
-                <tr key={d._id} className="clickable" onClick={() => navigate(`/designs/${d._id}`)}>
-                  <td>
-                    <div className="design-cell">
-                      {d.output || d.assets.length ? (
-                        <AuthedImage
-                          designId={d._id}
-                          type="thumbnail"
-                          version={d.output?.version}
-                          alt=""
-                          className="thumb"
-                        />
-                      ) : (
-                        <div className="thumb image-fallback">＋</div>
-                      )}
-                      <div>
-                        <a
-                          href={`#/designs/${d._id}`}
-                          onClick={(e) => e.stopPropagation()}
-                          className="design-title"
-                        >
-                          {d.title}
-                        </a>
-                        <small>
-                          {d.garmentType}
-                          {d.orderReference ? ` · ${d.orderReference}` : ''}
-                        </small>
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    <StatusBadge status={d.status} />
-                    {isActive(d.status) && <JobProgress design={d} compact />}
-                    {d.status === 'failed' && d.failureMessage && (
-                      <small className="cell-error" title={d.failureMessage}>
-                        {d.failureMessage}
-                      </small>
-                    )}
-                  </td>
-                  <td>{d.output ? `v${d.output.version}` : '—'}</td>
-                  <td>
-                    {d.output
-                      ? d.output.layeredPieces
-                        ? d.output.pieceCount
-                        : 'Single layer'
-                      : '—'}
-                  </td>
-                  {reviewer && <td className="mono">{d.customerId}</td>}
-                  <td title={new Date(d.createdAt).toLocaleString()}>{formatDay(d.createdAt)}</td>
-                  <td title={new Date(d.updatedAt).toLocaleString()}>{timeAgo(d.updatedAt)}</td>
-                  <td className="row-actions">
-                    {d.output && (
-                      <button
-                        className="text-button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void downloadPsd(d._id);
-                        }}
-                      >
-                        PSD ↓
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          !loading && (
-            <EmptyState
-              title={activeFilters ? 'No designs match these filters' : 'No designs yet'}
-              action={
-                activeFilters ? undefined : (
-                  <a className="primary as-link" href="#/new">
-                    Upload a mockup <span>↗</span>
-                  </a>
-                )
-              }
+    <>
+      <PageHeader
+        title={reviewer ? 'All designs' : 'My designs'}
+        description={
+          reviewer
+            ? 'Every order in your organisation. Open a design to check its pieces and approve it for print.'
+            : 'Your uploaded mockups and their print files. Open a design to download or share it.'
+        }
+        actions={
+          <>
+            <button
+              className="btn btn-secondary"
+              disabled={exporting || totalAll === 0}
+              onClick={() => void exportCsv()}
+              title="Download the filtered list as a spreadsheet"
             >
-              {activeFilters
-                ? 'Try a different search or clear the filters.'
-                : 'Upload a jersey mockup and brief to generate print-ready cutouts.'}
-            </EmptyState>
-          )
-        )}
-        {loading && !data && <div className="page-loading">Loading designs…</div>}
-      </div>
+              <Icon name="export" />
+              {exporting ? 'Exporting…' : 'Export CSV'}
+            </button>
+            <a className="btn btn-primary" href="#/new">
+              <Icon name="plus" />
+              New design
+            </a>
+          </>
+        }
+      />
 
-      {data && data.total > 0 && (
-        <Pagination
-          page={data.page}
-          totalPages={data.totalPages}
-          total={data.total}
-          pageSize={data.pageSize}
-          noun="designs"
-          onPage={(page) => query.set({ page }, false)}
-          onPageSize={(pageSize) => query.set({ pageSize })}
-        />
+      {isFirstRun ? (
+        <FirstRun />
+      ) : (
+        <section className="card">
+          <div className="tabs tabs-underline" role="tablist" aria-label="Filter by stage">
+            <button
+              role="tab"
+              aria-selected={!group}
+              className={!group ? 'active' : ''}
+              onClick={() => query.set({ view: undefined })}
+            >
+              All <span className="count">{totalAll}</span>
+            </button>
+            {STATUS_GROUPS.map((g) => (
+              <button
+                key={g.key}
+                role="tab"
+                aria-selected={group?.key === g.key}
+                className={group?.key === g.key ? 'active' : ''}
+                onClick={() => query.set({ view: g.key })}
+              >
+                {g.label} <span className="count">{groupCount(g.statuses)}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="toolbar">
+            <label className="search">
+              <Icon name="search" />
+              <input
+                type="search"
+                placeholder="Search by name, order number or brief"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search designs"
+              />
+            </label>
+            <select
+              aria-label="Garment type"
+              value={query.get('garmentType')}
+              onChange={(e) => query.set({ garmentType: e.target.value })}
+            >
+              <option value="">All garments</option>
+              {data?.garmentTypes.map((type) => (
+                <option key={type}>{type}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Sort by"
+              value={query.get('sort', '-updatedAt')}
+              onChange={(e) => query.set({ sort: e.target.value })}
+            >
+              {SORT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <button
+              className={`btn btn-secondary ${showMore ? 'is-on' : ''}`}
+              aria-expanded={showMore}
+              onClick={() => setShowMore((s) => !s)}
+            >
+              <Icon name="filter" />
+              More filters
+            </button>
+            {activeFilters > 0 && (
+              <button className="btn btn-ghost" onClick={clearFilters}>
+                Clear filters ({activeFilters})
+              </button>
+            )}
+          </div>
+
+          {showMore && (
+            <div className="toolbar toolbar-extra">
+              <label className="inline-field">
+                Created from
+                <input
+                  type="date"
+                  value={query.get('from')}
+                  onChange={(e) => query.set({ from: e.target.value })}
+                />
+              </label>
+              <label className="inline-field">
+                to
+                <input
+                  type="date"
+                  value={query.get('to')}
+                  onChange={(e) => query.set({ to: e.target.value })}
+                />
+              </label>
+              <label className="inline-field">
+                Print files
+                <select
+                  value={query.get('hasOutput')}
+                  onChange={(e) => query.set({ hasOutput: e.target.value })}
+                >
+                  <option value="">Any</option>
+                  <option value="true">Ready to download</option>
+                  <option value="false">Not generated yet</option>
+                </select>
+              </label>
+            </div>
+          )}
+
+          <ErrorBanner message={error} onClose={() => setError('')} />
+
+          <div className={`table-wrap ${loading ? 'is-loading' : ''}`}>
+            {data && data.items.length > 0 ? (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Design</th>
+                    <th>Status</th>
+                    <th className="hide-sm">Pieces</th>
+                    {reviewer && <th className="hide-md">Customer</th>}
+                    <th className="hide-sm">Last updated</th>
+                    <th className="col-actions">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.items.map((d) => (
+                    <tr
+                      key={d._id}
+                      className="row-link"
+                      onClick={() => navigate(`/designs/${d._id}`)}
+                    >
+                      <td>
+                        <div className="design-cell">
+                          {d.output || d.assets.length ? (
+                            <AuthedImage
+                              designId={d._id}
+                              type="thumbnail"
+                              version={d.output?.version}
+                              alt=""
+                              className="thumb"
+                            />
+                          ) : (
+                            <div className="thumb image-fallback">
+                              <Icon name="image" />
+                            </div>
+                          )}
+                          <div className="design-cell-text">
+                            <a
+                              href={`#/designs/${d._id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="design-name"
+                            >
+                              {d.title}
+                            </a>
+                            <small>
+                              {d.garmentType}
+                              {d.orderReference ? ` · ${d.orderReference}` : ''}
+                              {d.output ? ` · v${d.output.version}` : ''}
+                            </small>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <StatusBadge status={d.status} />
+                        {isActive(d.status) && <JobProgress design={d} compact />}
+                        {d.status === 'failed' && d.failureMessage && (
+                          <small className="cell-error" title={d.failureMessage}>
+                            {d.failureMessage}
+                          </small>
+                        )}
+                      </td>
+                      <td className="hide-sm">
+                        {d.output ? (
+                          d.output.layeredPieces ? (
+                            `${d.output.pieceCount} layers`
+                          ) : (
+                            'Single layer'
+                          )
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                      {reviewer && <td className="hide-md mono">{d.customerId}</td>}
+                      <td className="hide-sm" title={formatDate(d.updatedAt)}>
+                        {timeAgo(d.updatedAt)}
+                      </td>
+                      <td className="col-actions">
+                        {d.output ? (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            title="Download the layered Photoshop file"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void downloadPsd(d._id);
+                            }}
+                          >
+                            <Icon name="download" />
+                            PSD
+                          </button>
+                        ) : (
+                          <Icon name="right" />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              !loading && (
+                <EmptyState
+                  icon="search"
+                  title={
+                    activeFilters ? 'No designs match your filters' : 'Nothing in this list yet'
+                  }
+                  action={
+                    activeFilters > 0 && (
+                      <button className="btn btn-secondary" onClick={clearFilters}>
+                        Clear filters
+                      </button>
+                    )
+                  }
+                >
+                  {activeFilters
+                    ? 'Try another search term or a wider date range.'
+                    : 'Designs move here automatically as they reach this stage.'}
+                </EmptyState>
+              )
+            )}
+            {loading && !data && <div className="page-loading">Loading designs…</div>}
+          </div>
+
+          {data && data.total > 0 && (
+            <Pagination
+              page={data.page}
+              totalPages={data.totalPages}
+              total={data.total}
+              pageSize={data.pageSize}
+              noun="designs"
+              onPage={(page) => query.set({ page }, false)}
+              onPageSize={(pageSize) => query.set({ pageSize })}
+            />
+          )}
+        </section>
       )}
+    </>
+  );
+}
+
+function FirstRun() {
+  const steps = [
+    {
+      icon: 'upload' as const,
+      title: 'Upload your mockup',
+      text: 'A clear image of the garment, front and back if you have them.',
+    },
+    {
+      icon: 'sparkle' as const,
+      title: 'AI draws the pieces',
+      text: 'Front, back, sleeves and collar laid out flat with your artwork.',
+    },
+    {
+      icon: 'check' as const,
+      title: 'Check and approve',
+      text: 'Confirm each piece. Regenerate if anything looks wrong.',
+    },
+    {
+      icon: 'printer' as const,
+      title: 'Send to your printer',
+      text: 'Share a link with a layered PSD and a ready-to-print PDF.',
+    },
+  ];
+  return (
+    <section className="card first-run">
+      <div className="first-run-head">
+        <h2>Create your first design</h2>
+        <p>Four steps from a garment mockup to files your printer can use.</p>
+      </div>
+      <ol className="how-steps">
+        {steps.map((step, i) => (
+          <li key={step.title}>
+            <span className="how-icon">
+              <Icon name={step.icon} size={18} />
+            </span>
+            <span className="how-num">Step {i + 1}</span>
+            <strong>{step.title}</strong>
+            <p>{step.text}</p>
+          </li>
+        ))}
+      </ol>
+      <a className="btn btn-primary btn-lg" href="#/new">
+        <Icon name="upload" />
+        Upload a mockup
+      </a>
     </section>
   );
 }

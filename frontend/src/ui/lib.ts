@@ -84,15 +84,38 @@ export function useInterval(callback: () => void, ms: number, active: boolean): 
 
 export const statusLabel: Record<DesignStatus, string> = {
   draft: 'Draft',
-  queued: 'Queued',
+  queued: 'In queue',
   processing: 'Generating',
   paused: 'Paused',
   cancelled: 'Stopped',
   'ready-for-review': 'Ready for review',
-  'revision-requested': 'Revision requested',
+  'revision-requested': 'Changes requested',
   approved: 'Approved',
-  failed: 'Needs attention',
+  failed: 'Failed',
 };
+
+export type Tone = 'neutral' | 'info' | 'progress' | 'warning' | 'success' | 'danger';
+
+export const statusTone: Record<DesignStatus, Tone> = {
+  draft: 'neutral',
+  queued: 'progress',
+  processing: 'progress',
+  paused: 'neutral',
+  cancelled: 'neutral',
+  'ready-for-review': 'info',
+  'revision-requested': 'warning',
+  approved: 'success',
+  failed: 'danger',
+};
+
+/** Status tabs on the designs list: plain-language buckets instead of every raw status. */
+export const STATUS_GROUPS: Array<{ key: string; label: string; statuses: DesignStatus[] }> = [
+  { key: 'progress', label: 'In progress', statuses: ['queued', 'processing', 'paused'] },
+  { key: 'review', label: 'To review', statuses: ['ready-for-review', 'revision-requested'] },
+  { key: 'approved', label: 'Approved', statuses: ['approved'] },
+  { key: 'attention', label: 'Needs attention', statuses: ['failed', 'cancelled'] },
+  { key: 'draft', label: 'Drafts', statuses: ['draft'] },
+];
 
 export const actionLabel: Record<ActivityAction, string> = {
   'design.created': 'Design created',
@@ -105,7 +128,7 @@ export const actionLabel: Record<ActivityAction, string> = {
   'design.components-updated': 'Pieces edited',
   'design.psd-rebuilt': 'PSD rebuilt',
   'design.approved': 'Approved',
-  'design.revision-requested': 'Revision requested',
+  'design.revision-requested': 'Changes requested',
   'design.regenerated': 'Regeneration requested',
   'file.downloaded': 'File downloaded',
   'share.created': 'Share link created',

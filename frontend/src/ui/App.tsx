@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api, hasDemoToken, setDemoToken } from '../api';
 import type { Session } from '../types';
-import { ErrorBanner } from './components';
+import { Brand, ErrorBanner } from './components';
+import type { IconName } from './icons';
+import { Icon } from './icons';
 import { errorText, navigate, useRoute } from './lib';
 import { ActivityPage } from './pages/ActivityPage';
 import { DesignDetailPage } from './pages/DesignDetailPage';
@@ -9,12 +11,15 @@ import { DesignsPage } from './pages/DesignsPage';
 import { NewDesignPage } from './pages/NewDesignPage';
 import { SharedDesignPage } from './pages/SharedDesignPage';
 
+const roleLabel = { customer: 'Customer', admin: 'Admin', designer: 'Designer' } as const;
+
 export function App() {
   const route = useRoute();
   const hostConnected = Boolean(window.garmentStudio?.getAccessToken);
   const [signedIn, setSignedIn] = useState(() => hostConnected || hasDemoToken());
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
   const onSharePage = route.segments[0] === 'share';
 
   useEffect(() => {
@@ -22,11 +27,13 @@ export function App() {
     api
       .session()
       .then(setSession)
-      .catch((e: unknown) => setError(errorText(e, 'Could not load your session.')));
+      .catch((e: unknown) => setError(errorText(e, 'Could not load your account.')));
   }, [signedIn, onSharePage, session]);
 
+  useEffect(() => setMenuOpen(false), [route.path]);
+
   // Share links are public: printers open them without an account.
-  if (route.segments[0] === 'share' && route.segments[1]) {
+  if (onSharePage && route.segments[1]) {
     return <SharedDesignPage token={route.segments[1]} />;
   }
 
@@ -37,6 +44,7 @@ export function App() {
           setDemoToken(role === 'admin' ? 'demo-admin' : 'demo-customer');
           setSession(null);
           setSignedIn(true);
+          navigate('/designs');
         }}
       />
     );
@@ -59,22 +67,19 @@ export function App() {
     else page = <DesignsPage route={route} session={session} />;
   }
 
-  const nav = [
-    { key: 'designs', label: 'Designs', href: '#/designs' },
-    { key: 'new', label: 'New design', href: '#/new' },
-    { key: 'activity', label: 'Activity', href: '#/activity' },
+  const nav: Array<{ key: string; label: string; href: string; icon: IconName }> = [
+    { key: 'designs', label: 'Designs', href: '#/designs', icon: 'designs' },
+    { key: 'new', label: 'New design', href: '#/new', icon: 'plus' },
+    { key: 'activity', label: 'Activity log', href: '#/activity', icon: 'activity' },
   ];
 
   return (
-    <div className="shell">
-      <header className="topbar">
-        <a className="brand" href="#/designs">
-          <span className="brand-mark">GS</span>
-          <span>
-            Garment Studio<small>Mockup → print-ready cutouts</small>
-          </span>
+    <div className={`app ${menuOpen ? 'menu-open' : ''}`}>
+      <aside className="sidebar">
+        <a href="#/designs" className="sidebar-brand">
+          <Brand subtitle="Mockup to print files" />
         </a>
-        <nav className="main-nav" aria-label="Main">
+        <nav className="sidebar-nav" aria-label="Main">
           {nav.map((item) => (
             <a
               key={item.key}
@@ -82,69 +87,106 @@ export function App() {
               className={section === item.key ? 'active' : ''}
               aria-current={section === item.key ? 'page' : undefined}
             >
+              <Icon name={item.icon} />
               {item.label}
             </a>
           ))}
         </nav>
-        <div className="account-tools">
-          <span className="connection">
-            <i />
-            {hostConnected
-              ? 'Connected workspace'
-              : session
-                ? `Demo ${session.role === 'customer' ? 'customer' : session.role}`
-                : 'Connecting…'}
+
+        <div className="sidebar-help">
+          <strong>How it works</strong>
+          <ol>
+            <li>Upload the garment mockup and order brief.</li>
+            <li>AI draws the flat cutout pieces.</li>
+            <li>Check the pieces and approve.</li>
+            <li>Send the PSD and PDF to your printer.</li>
+          </ol>
+        </div>
+
+        <div className="sidebar-account">
+          <span className="avatar">
+            <Icon name="user" />
+          </span>
+          <span className="account-text">
+            <strong>
+              {hostConnected ? 'Workspace account' : session ? roleLabel[session.role] : '…'}
+            </strong>
+            <small>
+              {session?.role === 'customer'
+                ? 'Sees own designs'
+                : session
+                  ? 'Reviews all designs'
+                  : 'Connecting'}
+            </small>
           </span>
           {!hostConnected && (
-            <button className="sign-out" onClick={signOut}>
-              Sign out
+            <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={signOut}>
+              <Icon name="logout" />
             </button>
           )}
         </div>
+      </aside>
+
+      <header className="mobile-bar">
+        <a href="#/designs">
+          <Brand />
+        </a>
+        <button
+          className="btn btn-secondary btn-sm"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          Menu
+        </button>
       </header>
-      <main className="page">
-        <ErrorBanner message={error} onClose={() => setError('')} />
-        {page ?? (!error && <div className="page-loading">Loading workspace…</div>)}
+      <div className="scrim" onClick={() => setMenuOpen(false)} />
+
+      <main className="main">
+        <div className="main-inner">
+          <ErrorBanner message={error} onClose={() => setError('')} />
+          {page ?? (!error && <div className="page-loading">Loading your workspace…</div>)}
+        </div>
       </main>
-      <footer>
-        <span>GARMENT STUDIO</span>
-        <span>AI-generated cutouts are a visual handoff. Verify sizes before production.</span>
-      </footer>
     </div>
   );
 }
 
 function DemoSignIn({ onSignIn }: { onSignIn: (role: 'customer' | 'admin') => void }) {
   return (
-    <main className="signin-shell">
-      <a className="brand" href="#/designs">
-        <span className="brand-mark">GS</span>
-        <span>
-          Garment Studio<small>Mockup → print-ready cutouts</small>
-        </span>
-      </a>
-      <section className="signin-card">
-        <div className="eyebrow">DEVELOPMENT PREVIEW</div>
-        <h1>Choose a demo account</h1>
-        <p>Sign in as a sample customer or administrator to explore the workspace.</p>
-        <button className="demo-user" onClick={() => onSignIn('customer')}>
-          <span className="avatar">C</span>
-          <span>
-            <strong>Demo Customer</strong>
-            <small>customer@demo.local</small>
-          </span>
-          <span className="user-arrow">↗</span>
-        </button>
-        <button className="demo-user" onClick={() => onSignIn('admin')}>
-          <span className="avatar admin-avatar">A</span>
-          <span>
-            <strong>Demo Admin</strong>
-            <small>admin@demo.local · reviews and approves</small>
-          </span>
-          <span className="user-arrow">↗</span>
-        </button>
-        <div className="signin-notice">Demo access is for local development only.</div>
-      </section>
+    <main className="signin">
+      <div className="signin-panel">
+        <Brand subtitle="Mockup to print files" />
+        <h1>Sign in to continue</h1>
+        <p>
+          Turn a garment mockup into print-ready cutout pieces, then share a layered Photoshop file
+          and a print PDF with your printer.
+        </p>
+        <div className="signin-options">
+          <button className="signin-option" onClick={() => onSignIn('customer')}>
+            <span className="avatar">
+              <Icon name="user" />
+            </span>
+            <span>
+              <strong>Customer</strong>
+              <small>Upload mockups, track your designs and share files.</small>
+            </span>
+            <Icon name="right" />
+          </button>
+          <button className="signin-option" onClick={() => onSignIn('admin')}>
+            <span className="avatar avatar-admin">
+              <Icon name="check" />
+            </span>
+            <span>
+              <strong>Admin / reviewer</strong>
+              <small>See every design, check pieces and approve for print.</small>
+            </span>
+            <Icon name="right" />
+          </button>
+        </div>
+        <p className="signin-note">
+          Demo accounts for local development. Connect your real sign-in before going live.
+        </p>
+      </div>
     </main>
   );
 }
