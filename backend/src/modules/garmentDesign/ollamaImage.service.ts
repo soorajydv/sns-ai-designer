@@ -3,21 +3,34 @@ import { env } from '../../config/env';
 import { logger } from '../../utils/logger';
 import type { CuttingSheetBrief, CuttingSheetSource } from './geminiImage.service';
 
-async function ollamaRequest(path: string, body: unknown) {
+async function ollamaRequest(path: string, payload: unknown) {
   try {
     const response = await fetch(`${env.ollamaUrl.replace(/\/$/, '')}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15 * 60 * 1000),
     });
-    const result = (await response.json().catch(() => ({}))) as {
-      error?: string;
-      [key: string]: unknown;
-    };
-    if (!response.ok)
-      throw new Error(result.error ?? `Ollama request failed (${response.status}).`);
-    return result;
+    const body = await response.text();
+    let result: { error?: unknown; [key: string]: unknown } = {};
+    try {
+      result = JSON.parse(body || '{}') as typeof result;
+    } catch {
+      // Keep plain-text server errors visible in the job failure message.
+    }
+    if (!response.ok) {
+      const detail =
+        typeof result.error === 'string' ? result.error : body || `HTTP ${response.status}`;
+      if (response.status === 404 && path === '/api/generate') {
+        throw new Error(
+          `Ollama image-generation model was not found (${detail}). Pull ${env.ollamaImageModel}, then retry.`,
+        );
+      }
+      throw new Error(`Ollama request failed (${response.status}): ${detail}`);
+    }
+    if (!body) return {};
+    if (Object.keys(result).length) return result;
+    return JSON.parse(body) as Record<string, unknown>;
   } catch (error) {
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw new Error('Ollama image generation timed out.');
@@ -33,6 +46,27 @@ async function ollamaRequest(path: string, body: unknown) {
 
 export class OllamaImageService {
   async createCuttingSheet(brief: CuttingSheetBrief, source: CuttingSheetSource) {
+    const tagsResponse = await fetch(`${env.ollamaUrl.replace(/\/$/, '')}/api/tags`, {
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => {
+      throw new Error(`Ollama is not reachable at ${env.ollamaUrl}. Start Ollama and retry.`);
+    });
+    if (!tagsResponse.ok) {
+      throw new Error(
+        `Ollama model list failed (${tagsResponse.status}). Update Ollama and retry.`,
+      );
+    }
+    const tags = (await tagsResponse.json()) as { models?: Array<{ name?: string }> };
+    const availableModels = new Set((tags.models ?? []).map((model) => model.name));
+    const missingModels = [env.ollamaVisionModel, env.ollamaImageModel].filter(
+      (model) => !availableModels.has(model),
+    );
+    if (missingModels.length) {
+      throw new Error(
+        `Missing local Ollama model(s): ${missingModels.join(', ')}. Pull them, then retry.`,
+      );
+    }
+
     const reference = await sharp(source.path)
       .rotate()
       .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
@@ -67,15 +101,16 @@ export class OllamaImageService {
       .filter(Boolean)
       .join('\n\n');
 
-    const imageResult = await ollamaRequest('/v1/images/generations', {
+    const [width, height] = env.ollamaImageSize.split('x').map(Number);
+    const imageResult = await ollamaRequest('/api/generate', {
       model: env.ollamaImageModel,
       prompt,
-      size: env.ollamaImageSize,
-      n: 1,
-      response_format: 'b64_json',
+      stream: false,
+      keep_alive: 0,
+      width,
+      height,
     });
-    const data = imageResult.data as Array<{ b64_json?: string }> | undefined;
-    const imageBase64 = data?.[0]?.b64_json;
+    const imageBase64 = imageResult.image as string | undefined;
     if (!imageBase64) throw new Error('Ollama image model returned no cutting-sheet image.');
     logger.info(`Ollama vision read the mockup; ${env.ollamaImageModel} generated a new sheet.`);
     return {
