@@ -1,91 +1,190 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import type { Layer, Psd } from 'ag-psd';
 import { readPsd, writePsdBuffer } from 'ag-psd';
 import sharp from 'sharp';
-import { env } from '../../config/env';
-import type { GarmentDesignDocument } from './garmentDesign.model';
+import type { ComponentKind } from './garmentDesign.constants';
+import type { ExtractionResult, RgbaImage } from './cutoutExtraction.service';
 
-async function getLayerPixels(image: Buffer) {
-  const { data, info } = await sharp(image)
-    .rotate()
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+export interface PieceLayerSpec {
+  label: string;
+  kind: ComponentKind;
+  reviewRequired: boolean;
+}
+
+export interface PsdBuildInput {
+  title: string;
+  version: number;
+  dpi: number;
+  extraction: ExtractionResult;
+  pieces: PieceLayerSpec[]; // aligned with extraction.pieces
+  originalImagePath: string;
+}
+
+const OVERVIEW_KINDS: ComponentKind[] = ['overview'];
+const NOTE_KINDS: ComponentKind[] = ['notes'];
+
+function solidImage(width: number, height: number, rgb = 255): RgbaImage {
+  const data = new Uint8ClampedArray(width * height * 4);
+  data.fill(rgb);
+  return { width, height, data };
+}
+
+function imageLayer(
+  name: string,
+  image: RgbaImage,
+  left = 0,
+  top = 0,
+  extra: Partial<Layer> = {},
+): Layer {
   return {
-    width: info.width,
-    height: info.height,
-    data: new Uint8ClampedArray(data),
+    name,
+    left,
+    top,
+    right: left + image.width,
+    bottom: top + image.height,
+    imageData: image,
+    ...extra,
   };
 }
 
-export class PsdExportService {
-  async create(design: GarmentDesignDocument, originalImagePath: string, generatedImage: Buffer) {
-    await mkdir(env.uploadDir, { recursive: true });
-    const previewFilename = `${randomUUID()}-cutting-sheet.png`;
-    const psdFilename = `${randomUUID()}-cutting-sheet.psd`;
-    const previewPath = path.resolve(env.uploadDir, previewFilename);
-    const psdPath = path.resolve(env.uploadDir, psdFilename);
+function uniqueNames(names: string[]): string[] {
+  const seen = new Map<string, number>();
+  return names.map((name) => {
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    return count === 1 ? name : `${name} ${count}`;
+  });
+}
 
-    const sheetLayer = await getLayerPixels(generatedImage);
-    const originalImage = await sharp(originalImagePath)
+function countLeafLayers(layers: Layer[] | undefined): number {
+  return (layers ?? []).reduce(
+    (sum, layer) => sum + (layer.children ? countLeafLayers(layer.children) : 1),
+    0,
+  );
+}
+
+export class PsdExportService {
+  /**
+   * Layer stack (top to bottom), named so a printer or tailor can find pieces quickly:
+   *   Original Reference (hidden) › Labels & Notes › Finished Overview › Cutout Pieces
+   *   › AI Sheet (flattened) › Paper
+   * Pieces flagged for review get an orange layer colour; confirmed pieces are green.
+   */
+  async build(input: PsdBuildInput): Promise<Buffer> {
+    const { extraction } = input;
+    const { width, height } = extraction;
+
+    const original = await sharp(input.originalImagePath)
       .rotate()
-      .resize(sheetLayer.width, sheetLayer.height, {
-        fit: 'contain',
-        background: { r: 255, g: 255, b: 255, alpha: 0 },
-      })
+      .resize(width, height, { fit: 'inside', withoutEnlargement: false })
       .ensureAlpha()
       .raw()
-      .toBuffer();
-
-    const originalLayer = {
-      data: new Uint8ClampedArray(originalImage),
-      width: sheetLayer.width,
-      height: sheetLayer.height,
+      .toBuffer({ resolveWithObject: true });
+    const originalImage: RgbaImage = {
+      width: original.info.width,
+      height: original.info.height,
+      data: new Uint8ClampedArray(original.data),
     };
-    const psdBuffer = writePsdBuffer({
-      width: sheetLayer.width,
-      height: sheetLayer.height,
-      imageData: sheetLayer,
+
+    const names = uniqueNames(input.pieces.map((piece) => piece.label));
+    const pieceLayers = extraction.pieces.map((piece, i) => {
+      const spec = input.pieces[i];
+      return {
+        kind: spec?.kind ?? 'other',
+        layer: imageLayer(
+          names[i] ?? `Piece ${i + 1}`,
+          piece.image,
+          piece.box.left,
+          piece.box.top,
+          {
+            layerColor: spec?.reviewRequired === false ? 'green' : 'orange',
+          },
+        ),
+      };
+    });
+    const cutouts = pieceLayers.filter(
+      (p) => !OVERVIEW_KINDS.includes(p.kind) && !NOTE_KINDS.includes(p.kind),
+    );
+    const overview = pieceLayers.filter((p) => OVERVIEW_KINDS.includes(p.kind));
+    const notes = pieceLayers.filter((p) => NOTE_KINDS.includes(p.kind));
+
+    // ag-psd lists children bottom-first.
+    const children: Layer[] = [
+      imageLayer('Paper (white)', solidImage(width, height), 0, 0, {
+        protected: { all: true },
+      }),
+      imageLayer('AI Cutting Sheet (flattened)', extraction.sheet, 0, 0, {
+        hidden: extraction.layered,
+        layerColor: 'gray',
+      }),
+    ];
+    if (cutouts.length) {
+      children.push({
+        name: 'Cutout Pieces',
+        opened: true,
+        children: cutouts.map((p) => p.layer).reverse(),
+      });
+    }
+    if (overview.length) {
+      children.push({
+        name: 'Finished Overview',
+        opened: true,
+        children: overview.map((p) => p.layer),
+      });
+    }
+    const noteLayers = notes.map((p) => p.layer);
+    if (extraction.annotations) {
+      const { box, image } = extraction.annotations;
+      noteLayers.push(imageLayer('Labels & Notes', image, box.left, box.top));
+    }
+    if (noteLayers.length) {
+      children.push({ name: 'Labels & Notes', opened: false, children: noteLayers });
+    }
+    children.push({
+      name: 'Original Reference',
+      hidden: true,
+      opened: false,
       children: [
-        {
-          name: 'Tailor Cutting Sheet (AI generated)',
-          top: 0,
-          left: 0,
-          bottom: sheetLayer.height,
-          right: sheetLayer.width,
-          imageData: sheetLayer,
-        },
-        {
-          name: 'Original Jersey Mockup (reference)',
-          hidden: true,
-          top: 0,
-          left: 0,
-          bottom: originalLayer.height,
-          right: originalLayer.width,
-          imageData: originalLayer,
-        },
+        imageLayer(
+          'Original Mockup',
+          originalImage,
+          Math.round((width - originalImage.width) / 2),
+          Math.round((height - originalImage.height) / 2),
+        ),
       ],
     });
 
-    const parsedPsd = readPsd(psdBuffer, {
+    const psd: Psd = {
+      width,
+      height,
+      imageData: extraction.sheet,
+      children,
+      imageResources: {
+        resolutionInfo: {
+          horizontalResolution: input.dpi,
+          horizontalResolutionUnit: 'PPI',
+          widthUnit: 'Inches',
+          verticalResolution: input.dpi,
+          verticalResolutionUnit: 'PPI',
+          heightUnit: 'Inches',
+        },
+      },
+    };
+    const buffer = Buffer.from(writePsdBuffer(psd, { generateThumbnail: false }));
+
+    // Read the file back so a broken PSD never reaches a printer.
+    const parsed = readPsd(buffer, {
       skipLayerImageData: true,
       skipCompositeImageData: true,
       skipThumbnail: true,
     });
-    if (parsedPsd.children?.length !== 2 || parsedPsd.width !== sheetLayer.width) {
-      throw new Error('PSD validation failed: expected editable sheet and source layers.');
+    if (
+      parsed.width !== width ||
+      parsed.height !== height ||
+      countLeafLayers(parsed.children) !== countLeafLayers(children)
+    ) {
+      throw new Error('PSD validation failed: the layer manifest does not match the output.');
     }
-
-    await Promise.all([writeFile(previewPath, generatedImage), writeFile(psdPath, psdBuffer)]);
-    return {
-      previewFilename,
-      psdFilename,
-      width: sheetLayer.width,
-      height: sheetLayer.height,
-      previewPath,
-      psdPath,
-    };
+    return buffer;
   }
 }
 
