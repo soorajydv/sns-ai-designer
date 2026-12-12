@@ -2,6 +2,8 @@ export const DESIGN_STATUSES = [
   'draft',
   'queued',
   'processing',
+  'paused',
+  'cancelled',
   'ready-for-review',
   'revision-requested',
   'approved',

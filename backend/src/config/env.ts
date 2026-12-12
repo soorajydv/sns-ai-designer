@@ -18,11 +18,18 @@ export const env = {
   redisUsername: process.env.REDIS_USERNAME ?? 'soorajydv',
   redisPassword: process.env.REDIS_PASSWORD ?? '',
   redisQueueName: process.env.REDIS_QUEUE_NAME ?? 'garment-design-processing',
-  openaiApiKey: process.env.OPENAI_API_KEY ?? '',
-  openaiImageModel: process.env.OPENAI_IMAGE_MODEL ?? 'gpt-image-2.6-sunburst',
-  openaiImageSize: process.env.OPENAI_IMAGE_SIZE ?? '1536x1024',
-  /** Vision model that names the detected cutout pieces. Set to "off" to skip AI labelling. */
-  openaiVisionModel: process.env.OPENAI_VISION_MODEL ?? 'gpt-5.4-mini',
+  imageProvider: process.env.IMAGE_PROVIDER ?? 'ollama',
+  ollamaUrl: process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434',
+  ollamaVisionModel: process.env.OLLAMA_VISION_MODEL ?? 'qwen3-vl:4b',
+  ollamaImageModel: process.env.OLLAMA_IMAGE_MODEL ?? 'x/flux2-klein:4b',
+  ollamaImageSize: process.env.OLLAMA_IMAGE_SIZE ?? '768x768',
+  comfyUiUrl: process.env.COMFYUI_URL ?? 'http://127.0.0.1:8188',
+  comfyUiCheckpoint: process.env.COMFYUI_CHECKPOINT ?? 'instruct-pix2pix-00-22000.safetensors',
+  comfyUiTimeoutMs: Number(process.env.COMFYUI_TIMEOUT_MS ?? 15 * 60 * 1000),
+  geminiApiKey: process.env.GEMINI_API_KEY ?? '',
+  geminiImageModel: process.env.GEMINI_IMAGE_MODEL ?? 'gemini-nano-banana-3',
+  /** Vision model that names detected pieces. Set to "off" to skip AI labelling. */
+  geminiVisionModel: process.env.GEMINI_VISION_MODEL ?? 'gemini-2.5-flash',
   /** Resolution written into the PSD/PDF so print software sizes the sheet consistently. */
   printDpi: Number(process.env.PRINT_DPI ?? 150),
   /** Default lifetime of a share link, in days. */

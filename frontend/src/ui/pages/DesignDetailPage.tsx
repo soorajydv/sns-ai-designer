@@ -167,6 +167,32 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
       {active && (
         <div className="panel status-panel">
           <JobProgress design={design} />
+          <div className="inline-actions">
+            {design.status === 'paused' ? (
+              <button
+                className="primary"
+                disabled={Boolean(busy)}
+                onClick={() => void run('resume', () => api.controlJob(id, 'resume'))}
+              >
+                Resume
+              </button>
+            ) : (
+              <button
+                className="secondary"
+                disabled={Boolean(busy)}
+                onClick={() => void run('pause', () => api.controlJob(id, 'pause'))}
+              >
+                Pause
+              </button>
+            )}
+            <button
+              className="secondary"
+              disabled={Boolean(busy)}
+              onClick={() => void run('stop', () => api.controlJob(id, 'stop'))}
+            >
+              Stop
+            </button>
+          </div>
         </div>
       )}
       {design.status === 'failed' && (
@@ -174,6 +200,23 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
           <div>
             <strong>Generation failed</strong>
             <p>{design.failureMessage ?? 'Processing failed.'}</p>
+          </div>
+          <button
+            className="primary"
+            disabled={Boolean(busy)}
+            onClick={() =>
+              void run('retry', () => (design.output ? api.regenerate(id) : api.queue(id)))
+            }
+          >
+            Retry generation <span>↻</span>
+          </button>
+        </div>
+      )}
+      {design.status === 'cancelled' && (
+        <div className="panel status-panel">
+          <div>
+            <strong>Generation stopped</strong>
+            <p>You can retry generation when you’re ready.</p>
           </div>
           <button
             className="primary"

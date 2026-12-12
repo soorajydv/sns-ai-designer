@@ -1,13 +1,14 @@
 # AI Garment Studio
 
-MERN TypeScript feature with separate `backend/` and `frontend/` applications. A customer uploads a jersey mockup and a brief; OpenAI converts it into a flat cutout sheet of pattern pieces; the worker splits that sheet into separate piece layers and packages a layered Photoshop file (PSD) and a print-ready PDF. Designs can be reviewed, versioned, and shared with a printer through an expiring link. Every action is recorded in an activity log, and both designs and activity can be searched, filtered, sorted, paged, and exported to CSV.
+MERN TypeScript feature with separate `backend/` and `frontend/` applications. A customer uploads a jersey mockup and a brief; a local image model converts it into a flat cutout sheet of pattern pieces; the worker splits that sheet into separate piece layers and packages a layered Photoshop file (PSD) and a print-ready PDF. Designs can be reviewed, versioned, and shared with a printer through an expiring link. Every action is recorded in an activity log, and both designs and activity can be searched, filtered, sorted, paged, and exported to CSV.
 
 ## Run locally
 
 1. Start MongoDB and your existing local Redis service.
 2. In `backend/`, copy `.env.example` to `.env` if needed and run `npm install`.
-3. In one backend terminal run `npm run dev`; in another run `npm run worker:dev`.
-4. In `frontend/`, copy `.env.example` to `.env` if needed, run `npm install`, then `npm run dev`.
+3. Update and start Ollama for macOS, then pull the local models: `ollama pull qwen3-vl:4b` and `ollama pull x/flux2-klein:4b`.
+4. In one backend terminal run `npm run dev`; in another run `npm run worker:dev`.
+5. In `frontend/`, copy `.env.example` to `.env` if needed, run `npm install`, then `npm run dev`.
 
 In deployed environments, the host application's verified authentication middleware must populate `req.identity` before garment routes are used. The frontend can obtain an access token from the host via `window.garmentStudio.getAccessToken`.
 
@@ -21,9 +22,9 @@ The backend connects to your existing Redis instance using `REDIS_HOST`, `REDIS_
 
 ## How a mockup becomes print files
 
-1. **Generate** (`openaiImage.service.ts`). The mockup and brief are sent to `OPENAI_IMAGE_MODEL`. The prompt asks for flat pattern pieces filled with the mockup artwork, laid out apart on a plain white background with no frames, so they can be separated reliably.
+1. **Read and generate** (`ollamaImage.service.ts`). By default, local Ollama's `qwen3-vl:4b` reads the mockup and describes its colors, logos, text, and layout. The `x/flux2-klein:4b` image model then creates a new cutting sheet from that description and the customer brief; it never edits or passes the uploaded image to the image generator. Ollama image generation is experimental and currently macOS-only. It avoids per-request API charges, but needs about 9 GB of model downloads plus compatible local hardware. The generated sheet is a draft that needs review before printing. Set `IMAGE_PROVIDER=comfyui` for local ComfyUI, or `IMAGE_PROVIDER=gemini` with `GEMINI_API_KEY` for Google's hosted image model.
 2. **Cut out** (`cutoutExtraction.service.ts`). The sheet is split into pieces from its pixels: ink is grouped, each outline is closed and its interior filled, and every piece becomes its own transparent layer. Thin lines of text and small marks go to a `Labels & Notes` layer. If the sheet has a frame or overlapping parts, the PSD falls back to one sheet layer and the design says so.
-3. **Name** (optional). `OPENAI_VISION_MODEL` labels each piece (Front Body, Left Sleeve, and so on). Set it to `off` to keep generic names.
+3. **Name** (optional). The Gemini provider can use `GEMINI_VISION_MODEL` to label each piece. Local Ollama and ComfyUI use generic labels and make no external AI requests.
 4. **Package** (`psdExport.service.ts`, `pdfExport.service.ts`). The PSD contains the groups `Cutout Pieces`, `Finished Overview`, `Labels & Notes`, a hidden flattened AI sheet, a white `Paper` layer and a hidden `Original Reference` group. Pieces that still need review have orange layer colours; confirmed pieces are green. The PDF contains the full sheet, one page per piece, the production brief and the original mockup. Both files are written at `PRINT_DPI` and the PSD is read back to check its layers before it is saved.
 
 Reviewers (admin or designer) can rename or reclassify pieces and mark them confirmed. Saving rebuilds the PSD and PDF as a new version without another AI call. **Regenerate** runs the AI again, optionally with an updated brief or a new mockup. Every version is kept and can still be downloaded.
@@ -46,21 +47,21 @@ Customers see only their own designs and activity. Admins and designers see all 
 
 All routes below `/api/garment-designs` require the host identity. List endpoints accept `page`, `pageSize`, `q`, `from`, `to` and `sort`.
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/api/session` | Current identity and role |
-| `GET` | `/garment-designs` | Paged list (`status`, `garmentType`, `hasOutput`, `customerId` for reviewers) with status counts |
-| `GET` | `/garment-designs/export` | CSV of the same filtered list |
-| `POST` / `GET` / `PATCH` | `/garment-designs`, `/garment-designs/:id` | Create, read, edit details |
-| `POST` | `/garment-designs/:id/images` | Upload mockup (validated, thumbnail created) |
-| `POST` | `/garment-designs/:id/process` | Queue first generation |
-| `POST` | `/garment-designs/:id/regenerate` | New AI version, optional new `prompt` |
-| `POST` | `/garment-designs/:id/review` | `approved` or `revision-requested` (reviewers) |
-| `PATCH` | `/garment-designs/:id/components` | Rename or confirm pieces and rebuild the PSD (reviewers) |
-| `GET` | `/garment-designs/:id/files/:type` | `psd`, `pdf`, `preview`, `thumbnail`, `original`; `?version=` and `?inline=1` |
-| `POST` / `DELETE` | `/garment-designs/:id/shares[/:shareId]` | Create or revoke a printer link |
-| `GET` | `/garment-designs/activities[/export]`, `/garment-designs/:id/activities` | Activity log (`action`, `actorType`, `actorId`, `designId`) |
-| `GET` | `/api/shared/:token`, `/api/shared/:token/files/:type` | Public printer view and downloads |
+| Method                   | Path                                                                      | Purpose                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `GET`                    | `/api/session`                                                            | Current identity and role                                                                        |
+| `GET`                    | `/garment-designs`                                                        | Paged list (`status`, `garmentType`, `hasOutput`, `customerId` for reviewers) with status counts |
+| `GET`                    | `/garment-designs/export`                                                 | CSV of the same filtered list                                                                    |
+| `POST` / `GET` / `PATCH` | `/garment-designs`, `/garment-designs/:id`                                | Create, read, edit details                                                                       |
+| `POST`                   | `/garment-designs/:id/images`                                             | Upload mockup (validated, thumbnail created)                                                     |
+| `POST`                   | `/garment-designs/:id/process`                                            | Queue first generation                                                                           |
+| `POST`                   | `/garment-designs/:id/regenerate`                                         | New AI version, optional new `prompt`                                                            |
+| `POST`                   | `/garment-designs/:id/review`                                             | `approved` or `revision-requested` (reviewers)                                                   |
+| `PATCH`                  | `/garment-designs/:id/components`                                         | Rename or confirm pieces and rebuild the PSD (reviewers)                                         |
+| `GET`                    | `/garment-designs/:id/files/:type`                                        | `psd`, `pdf`, `preview`, `thumbnail`, `original`; `?version=` and `?inline=1`                    |
+| `POST` / `DELETE`        | `/garment-designs/:id/shares[/:shareId]`                                  | Create or revoke a printer link                                                                  |
+| `GET`                    | `/garment-designs/activities[/export]`, `/garment-designs/:id/activities` | Activity log (`action`, `actorType`, `actorId`, `designId`)                                      |
+| `GET`                    | `/api/shared/:token`, `/api/shared/:token/files/:type`                    | Public printer view and downloads                                                                |
 
 ## Code style
 

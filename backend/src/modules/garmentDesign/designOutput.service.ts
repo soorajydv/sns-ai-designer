@@ -3,10 +3,13 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { env } from '../../config/env';
+import { logger } from '../../utils/logger';
+import { comfyUiImageService } from './comfyUiImage.service';
+import { ollamaImageService } from './ollamaImage.service';
 import type { ComponentKind } from './garmentDesign.constants';
 import type { GarmentDesignDocument, GarmentDesignOutput } from './garmentDesign.model';
 import { cutoutExtractionService } from './cutoutExtraction.service';
-import { openAIImageService } from './openaiImage.service';
+import { geminiImageService } from './geminiImage.service';
 import { pdfExportService } from './pdfExport.service';
 import type { PieceLayerSpec } from './psdExport.service';
 import { psdExportService } from './psdExport.service';
@@ -46,29 +49,39 @@ interface ComponentRecord {
 }
 
 export class DesignOutputService {
-  /** Full pipeline used by the worker: mockup → OpenAI cutout sheet → layered PSD + print PDF. */
+  /** Full pipeline used by the worker: mockup → generated cutout sheet → layered PSD + print PDF. */
   async generate(design: GarmentDesignDocument, report: ProgressReporter = noProgress) {
+    const startedAt = Date.now();
     const source = await latestSource(design);
-    await report(15, 'generating', 'Converting the mockup into a cutout sheet with OpenAI.');
-    const generated = await openAIImageService.createCuttingSheet(
-      {
-        title: design.title,
-        garmentType: design.garmentType ?? 'jersey',
-        orderReference: design.orderReference,
-        prompt: design.prompt,
-        createdBy: design.createdBy,
-      },
-      {
-        path: source.path,
-        originalName: source.asset.originalName,
-        mimeType: source.asset.mimeType,
-      },
+    await report(15, 'generating', 'Reading the mockup and generating a new cutting sheet.');
+    const brief = {
+      title: design.title,
+      garmentType: design.garmentType ?? 'jersey',
+      orderReference: design.orderReference,
+      prompt: design.prompt,
+      createdBy: design.createdBy,
+    };
+    const imageSource = {
+      path: source.path,
+      originalName: source.asset.originalName,
+      mimeType: source.asset.mimeType,
+    };
+    logger.info(`Design ${design.id} pipeline: image provider is ${env.imageProvider}.`);
+    const generated =
+      env.imageProvider === 'gemini'
+        ? await geminiImageService.createCuttingSheet(brief, imageSource)
+        : env.imageProvider === 'comfyui'
+          ? await comfyUiImageService.createCuttingSheet(brief, imageSource)
+          : await ollamaImageService.createCuttingSheet(brief, imageSource);
+    logger.info(
+      `Design ${design.id} pipeline: cutting sheet received (${generated.imageBuffer.length} bytes, request ${generated.requestId ?? 'unknown'}).`,
     );
+    await report(25, 'generating', 'Cutting sheet received. Preparing it for extraction.');
     await mkdir(env.uploadDir, { recursive: true });
     const previewFilename = `${randomUUID()}-cutting-sheet.png`;
     await writeFile(storagePath(previewFilename), generated.imageBuffer);
 
-    return this.assemble(design, {
+    const result = await this.assemble(design, {
       sheetPng: generated.imageBuffer,
       previewFilename,
       model: generated.model,
@@ -77,6 +90,10 @@ export class DesignOutputService {
       report,
       requestId: generated.requestId,
     });
+    logger.info(
+      `Design ${design.id} pipeline: generation and assembly finished in ${Date.now() - startedAt}ms.`,
+    );
+    return result;
   }
 
   /** Rebuilds the PSD/PDF from the current sheet with the reviewer's piece names. No AI call. */
@@ -112,8 +129,12 @@ export class DesignOutputService {
   ) {
     const { report } = options;
     await report(62, 'extracting', 'Cutting the sheet into separate pattern pieces.');
+    const extractionStartedAt = Date.now();
     const extraction = await cutoutExtractionService.extract(options.sheetPng);
     const boxes = extraction.pieces.map((piece) => piece.box);
+    logger.info(
+      `Design ${design.id} pipeline: extracted ${boxes.length} piece(s)${extraction.layered ? '' : `; using single-layer fallback${extraction.reason ? ` (${extraction.reason})` : ''}`} in ${Date.now() - extractionStartedAt}ms.`,
+    );
 
     let components: ComponentRecord[];
     if (options.reuseComponents) {
@@ -129,7 +150,14 @@ export class DesignOutputService {
       }));
     } else {
       await report(70, 'extracting', `Found ${boxes.length} pieces. Naming each piece.`);
-      const labels = await openAIImageService.labelPieces(options.sheetPng, boxes);
+      logger.info(`Design ${design.id} pipeline: requesting labels for ${boxes.length} piece(s).`);
+      const labels =
+        env.imageProvider === 'gemini'
+          ? await geminiImageService.labelPieces(options.sheetPng, boxes)
+          : boxes.map(() => undefined);
+      if (env.imageProvider !== 'gemini') {
+        logger.info(`Design ${design.id} pipeline: using generic labels for local generation.`);
+      }
       components = extraction.pieces.map((piece, i) => ({
         label: labels[i]?.label ?? `Piece ${String(i + 1).padStart(2, '0')}`,
         kind: labels[i]?.kind ?? 'other',
@@ -143,6 +171,7 @@ export class DesignOutputService {
     }
 
     await report(82, 'assembling-psd', 'Building the layered Photoshop file and print PDF.');
+    const exportStartedAt = Date.now();
     const version = design.versions.length + 1;
     const generatedAt = new Date();
     const specs: PieceLayerSpec[] = components.map(({ label, kind, reviewRequired }) => ({
@@ -191,6 +220,10 @@ export class DesignOutputService {
       );
     }
     await Promise.all(writes);
+    await report(98, 'assembling-psd', 'Finalizing generated files.');
+    logger.info(
+      `Design ${design.id} pipeline: PSD/PDF and preview files written in ${Date.now() - exportStartedAt}ms (${psd.length} byte PSD, ${pdf.length} byte PDF).`,
+    );
 
     const output: GarmentDesignOutput = {
       version,

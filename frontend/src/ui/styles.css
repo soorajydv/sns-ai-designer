@@ -583,6 +583,7 @@ textarea {
   color: #858174;
 }
 .status-queued,
+.status-paused,
 .status-processing {
   background: #eaf1f8;
   color: #3e6487;
@@ -602,6 +603,10 @@ textarea {
 .status-failed {
   background: #f9eeec;
   color: #a25e52;
+}
+.status-cancelled {
+  background: #f2f1ed;
+  color: #6c6a62;
 }
 .tag {
   display: inline-block;
@@ -1018,6 +1023,11 @@ textarea {
 .status-panel.failed {
   border-color: #f0d5d0;
   background: #fdf6f5;
+}
+.inline-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .review-approved {
   border-color: #cfe5d4;

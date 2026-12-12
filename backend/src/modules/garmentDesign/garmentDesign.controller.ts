@@ -196,6 +196,19 @@ export const regenerateDesign = handle(async (req, res) => {
   return design ? res.status(202).json({ data: design }) : notFound(res);
 });
 
+export const controlProcessing = handle(async (req, res) => {
+  const action = req.params.action;
+  if (action !== 'pause' && action !== 'resume' && action !== 'stop') {
+    throw httpError(400, 'INVALID_JOB_ACTION', 'Unknown job action.');
+  }
+  const design = await garmentDesignService.controlProcessing(
+    getScope(req),
+    getRouteParam(req, 'id'),
+    action,
+  );
+  return design ? res.json({ data: design }) : notFound(res);
+});
+
 export const reviewDesign = handle(async (req, res) => {
   const input = reviewSchema.parse(req.body);
   res.json({

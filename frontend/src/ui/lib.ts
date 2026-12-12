@@ -86,6 +86,8 @@ export const statusLabel: Record<DesignStatus, string> = {
   draft: 'Draft',
   queued: 'Queued',
   processing: 'Generating',
+  paused: 'Paused',
+  cancelled: 'Stopped',
   'ready-for-review': 'Ready for review',
   'revision-requested': 'Revision requested',
   approved: 'Approved',
@@ -121,7 +123,8 @@ export function actionTone(action: ActivityAction): string {
   return 'neutral';
 }
 
-export const isActive = (status: DesignStatus) => status === 'queued' || status === 'processing';
+export const isActive = (status: DesignStatus) =>
+  status === 'queued' || status === 'processing' || status === 'paused';
 
 export function formatDate(value?: string | Date): string {
   if (!value) return '—';

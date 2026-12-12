@@ -16,6 +16,18 @@ async function setProgress(
   stage: Exclude<ProgressStage, 'not-started' | 'queued'>,
   message: string,
 ): Promise<void> {
+  while (true) {
+    const design = await GarmentDesign.findOne({
+      _id: job.data.designId,
+      organizationId: job.data.organizationId,
+    }).select('processingControl');
+    if (!design || design.processingControl === 'stopped') {
+      throw Object.assign(new Error('Generation was stopped.'), { code: 'JOB_STOPPED' });
+    }
+    if (design.processingControl !== 'paused') break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  logger.info(`Design ${job.data.designId} pipeline: ${stage} (${percent}%) — ${message}`);
   await job.updateProgress(percent);
   await garmentDesignService.updateProgress(job.data.designId, job.data.organizationId, {
     percent,
@@ -24,18 +36,19 @@ async function setProgress(
   });
 }
 
-/** OpenAI and file errors can be long or technical; keep what helps the user act on them. */
+/** Provider and file errors can be long or technical; keep what helps the user act on them. */
 function friendlyFailure(error: unknown): string {
   const message = error instanceof Error ? error.message : 'Unknown error.';
   const status = (error as { status?: number }).status;
-  if ((error as { code?: string }).code === 'OPENAI_KEY_MISSING') {
-    return 'Image generation is not configured (OPENAI_API_KEY is missing). Contact an administrator.';
+  if ((error as { code?: string }).code === 'GEMINI_KEY_MISSING') {
+    return 'Image generation is not configured (GEMINI_API_KEY is missing). Contact an administrator.';
   }
-  if (status === 401) return 'OpenAI rejected the API key. Contact an administrator.';
+  if (status === 401 || status === 403)
+    return 'Gemini rejected the API key. Contact an administrator.';
   if (status === 429)
-    return 'OpenAI is rate limiting requests or the quota is used up. Retry in a few minutes.';
+    return 'Gemini is rate limiting requests or the quota is used up. Retry in a few minutes.';
   if (status === 400 && /safety|moderation/i.test(message)) {
-    return 'OpenAI declined this image or brief under its safety rules. Adjust the brief or mockup and retry.';
+    return 'Gemini declined this image or brief under its safety rules. Adjust the brief or mockup and retry.';
   }
   return message.slice(0, 500);
 }
@@ -43,6 +56,8 @@ function friendlyFailure(error: unknown): string {
 export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
   env.redisQueueName,
   async (job) => {
+    const startedAt = Date.now();
+    logger.info(`Job ${job.id} pipeline started for design ${job.data.designId}.`);
     const design = await GarmentDesign.findOne({
       _id: job.data.designId,
       organizationId: job.data.organizationId,
@@ -66,6 +81,7 @@ export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
       },
     );
 
+    logger.info(`Job ${job.id} pipeline: generating cutting sheet.`);
     const result = await designOutputService.generate(design, (percent, stage, message) =>
       setProgress(job, percent, stage, message),
     );
@@ -98,6 +114,9 @@ export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
         model: result.output.model,
       },
     );
+    logger.info(
+      `Job ${job.id} pipeline finished for design ${design.id} in ${Date.now() - startedAt}ms.`,
+    );
   },
   {
     connection: createRedisConnection(),
@@ -112,6 +131,10 @@ garmentDesignWorker.on('completed', (job) => logger.info(`Job ${job.id} complete
 garmentDesignWorker.on('failed', (job, error) => {
   if (!job) return;
   const percent = typeof job.progress === 'number' ? job.progress : 0;
+  if ((error as { code?: string }).code === 'JOB_STOPPED') {
+    logger.info(`Job ${job.id} stopped by request.`);
+    return;
+  }
   const message = friendlyFailure(error);
   logger.error(`Job ${job.id} failed: ${error.message}`);
   void garmentDesignService

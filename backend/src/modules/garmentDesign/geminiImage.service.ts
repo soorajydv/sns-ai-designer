@@ -1,7 +1,4 @@
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import path from 'node:path';
-import OpenAI, { toFile } from 'openai';
+import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { env } from '../../config/env';
@@ -10,16 +7,34 @@ import type { ComponentKind } from './garmentDesign.constants';
 import { COMPONENT_KINDS } from './garmentDesign.constants';
 import type { Box } from './cutoutExtraction.service';
 
-let openaiClient: OpenAI | undefined;
-
-function getClient(): OpenAI {
-  if (!env.openaiApiKey) {
-    throw Object.assign(new Error('OPENAI_API_KEY is missing from backend/.env.'), {
-      code: 'OPENAI_KEY_MISSING',
+async function geminiRequest(endpoint: string, body: unknown) {
+  if (!env.geminiApiKey) {
+    throw Object.assign(new Error('GEMINI_API_KEY is missing from backend/.env.'), {
+      code: 'GEMINI_KEY_MISSING',
     });
   }
-  openaiClient ??= new OpenAI({ apiKey: env.openaiApiKey });
-  return openaiClient;
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/${endpoint}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-goog-api-key': env.geminiApiKey,
+      'Api-Revision': '2026-05-20',
+    },
+    body: JSON.stringify(body),
+  });
+  const result = (await response.json().catch(() => ({}))) as {
+    error?: { message?: string };
+    [key: string]: unknown;
+  };
+  if (!response.ok) {
+    throw Object.assign(
+      new Error(result.error?.message ?? `Gemini request failed (${response.status}).`),
+      {
+        status: response.status,
+      },
+    );
+  }
+  return result;
 }
 
 export interface CuttingSheetBrief {
@@ -90,36 +105,38 @@ export interface PieceLabel {
   confidence?: number;
 }
 
-export class OpenAIImageService {
+export class GeminiImageService {
   async createCuttingSheet(brief: CuttingSheetBrief, source: CuttingSheetSource) {
-    const fileName = path.basename(source.originalName).replace(/[^a-z0-9._-]/gi, '_');
-    const inputImage = await toFile(createReadStream(source.path), fileName, {
-      type: source.mimeType,
-    });
-    const safetyIdentifier = createHash('sha256')
-      .update(brief.createdBy)
-      .digest('hex')
-      .slice(0, 32);
-    const response = await getClient().images.edit({
-      model: env.openaiImageModel,
-      image: inputImage,
-      prompt: buildCuttingSheetPrompt(brief),
-      size: env.openaiImageSize,
-      quality: 'high',
-      output_format: 'png',
-      safety_identifier: safetyIdentifier,
+    const sourceImage = await readFile(source.path);
+    const response = await geminiRequest('interactions', {
+      model: env.geminiImageModel,
+      input: [
+        { type: 'text', text: buildCuttingSheetPrompt(brief) },
+        {
+          type: 'image',
+          mime_type: source.mimeType,
+          data: sourceImage.toString('base64'),
+        },
+      ],
+      response_format: {
+        type: 'image',
+        mime_type: 'image/png',
+        aspect_ratio: '3:2',
+        image_size: '2K',
+      },
     });
 
-    const imageBase64 = response.data?.[0]?.b64_json;
+    const outputImage = response.output_image as { data?: string } | undefined;
+    const imageBase64 = outputImage?.data;
     if (!imageBase64) {
-      throw Object.assign(new Error('OpenAI returned no cutting-sheet image.'), {
-        code: 'OPENAI_EMPTY_IMAGE',
+      throw Object.assign(new Error('Gemini returned no cutting-sheet image.'), {
+        code: 'GEMINI_EMPTY_IMAGE',
       });
     }
     return {
       imageBuffer: Buffer.from(imageBase64, 'base64'),
-      requestId: response._request_id,
-      model: response.model || env.openaiImageModel,
+      requestId: typeof response.id === 'string' ? response.id : null,
+      model: typeof response.model === 'string' ? response.model : env.geminiImageModel,
     };
   }
 
@@ -128,7 +145,7 @@ export class OpenAIImageService {
    * Never throws: on any problem the caller keeps generic names and flags pieces for review.
    */
   async labelPieces(sheetPng: Buffer, boxes: Box[]): Promise<Array<PieceLabel | undefined>> {
-    if (!boxes.length || !env.openaiVisionModel || env.openaiVisionModel === 'off') {
+    if (!boxes.length || !env.geminiVisionModel || env.geminiVisionModel === 'off') {
       return boxes.map(() => undefined);
     }
     try {
@@ -151,42 +168,38 @@ export class OpenAIImageService {
         .jpeg({ quality: 82 })
         .toBuffer();
 
-      const response = await getClient().chat.completions.create({
-        model: env.openaiVisionModel,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You label garment cutting sheets for tailors and print shops. Answer with JSON only.',
-          },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: [
-                  `The image is a garment cutting sheet. ${boxes.length} regions are outlined with numbered red boxes.`,
-                  'For every number, say what the boxed region shows.',
-                  'Respond as {"pieces":[{"n":1,"label":"Front Body","kind":"front","confidence":0.9}]}.',
-                  `kind must be one of: ${COMPONENT_KINDS.join(', ')}.`,
-                  'Use "overview" for the finished-garment illustration and "notes" for text or tables.',
-                  'label is a short plain name a tailor understands (max 40 characters), e.g. Front Body, Back Body, Left Sleeve, Collar Rib, Sleeve Cuff.',
-                  'confidence is 0 to 1; use below 0.6 when unsure.',
-                ].join('\n'),
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:image/jpeg;base64,${annotated.toString('base64')}`,
-                  detail: 'high',
+      const prompt = [
+        'You label garment cutting sheets for tailors and print shops. Answer with JSON only.',
+        `The image is a garment cutting sheet. ${boxes.length} regions are outlined with numbered red boxes.`,
+        'For every number, say what the boxed region shows.',
+        'Respond as {"pieces":[{"n":1,"label":"Front Body","kind":"front","confidence":0.9}]}.',
+        `kind must be one of: ${COMPONENT_KINDS.join(', ')}.`,
+        'Use "overview" for the finished-garment illustration and "notes" for text or tables.',
+        'label is a short plain name a tailor understands (max 40 characters), e.g. Front Body, Back Body, Left Sleeve, Collar Rib, Sleeve Cuff.',
+        'confidence is 0 to 1; use below 0.6 when unsure.',
+      ].join('\n');
+      const response = await geminiRequest(
+        `models/${encodeURIComponent(env.geminiVisionModel)}:generateContent`,
+        {
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inline_data: {
+                    mime_type: 'image/jpeg',
+                    data: annotated.toString('base64'),
+                  },
                 },
-              },
-            ],
-          },
-        ],
-      });
-      const text = response.choices[0]?.message?.content ?? '';
+              ],
+            },
+          ],
+          generationConfig: { responseMimeType: 'application/json' },
+        },
+      );
+      const candidates = response.candidates as
+        Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
+      const text = candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
       const parsed = labelResponseSchema.parse(JSON.parse(text));
       return boxes.map((_box, i) => {
         const match = parsed.pieces.find((piece) => piece.n === i + 1);
@@ -205,4 +218,4 @@ export class OpenAIImageService {
   }
 }
 
-export const openAIImageService = new OpenAIImageService();
+export const geminiImageService = new GeminiImageService();

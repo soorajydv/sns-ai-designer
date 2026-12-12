@@ -150,7 +150,7 @@ export class GarmentDesignService {
     input: { title?: string; garmentType?: string; orderReference?: string; prompt?: string },
   ) {
     const design = await this.require(scope, id);
-    if (design.status === 'queued' || design.status === 'processing') {
+    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
       throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
     }
     const changed = Object.keys(input).filter(
@@ -209,7 +209,7 @@ export class GarmentDesignService {
     if (!design.output) {
       throw httpError(409, 'OUTPUT_NOT_READY', 'Pieces can be edited once the sheet is generated.');
     }
-    if (design.status === 'queued' || design.status === 'processing') {
+    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
       throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
     }
     let changed = 0;
@@ -253,7 +253,12 @@ export class GarmentDesignService {
     if (!design) return null;
     if (!design.assets.length)
       throw httpError(409, 'IMAGE_REQUIRED', 'Upload at least one reference image first.');
-    if (design.output && !options.allowReprocess && design.status !== 'failed')
+    if (
+      design.output &&
+      !options.allowReprocess &&
+      design.status !== 'failed' &&
+      design.status !== 'cancelled'
+    )
       throw httpError(
         409,
         'DESIGN_ALREADY_PROCESSED',
@@ -262,12 +267,16 @@ export class GarmentDesignService {
 
     const { enqueueGarmentDesign, garmentDesignQueue } =
       await import('../../queues/garmentDesign.queue');
-    if ((design.status === 'queued' || design.status === 'processing') && design.processingJobId) {
+    if (
+      (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') &&
+      design.processingJobId
+    ) {
       const activeJob = await garmentDesignQueue.getJob(design.processingJobId);
       if (activeJob && ACTIVE_JOB_STATES.includes(await activeJob.getState())) return design;
     }
 
     design.status = 'queued';
+    design.processingControl = 'running';
     design.failureMessage = undefined;
     design.set('progress', {
       percent: 0,
@@ -309,7 +318,7 @@ export class GarmentDesignService {
   /** New AI version, optionally with an updated brief. Earlier versions stay downloadable. */
   async regenerate(scope: Scope, id: string, input: { prompt?: string }) {
     const design = await this.require(scope, id);
-    if (design.status === 'queued' || design.status === 'processing') {
+    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
       throw httpError(409, 'DESIGN_BUSY', 'This design is already being generated.');
     }
     if (input.prompt && input.prompt !== design.prompt) {
@@ -325,6 +334,38 @@ export class GarmentDesignService {
     return this.queueProcessing(scope, id, { allowReprocess: true });
   }
 
+  async controlProcessing(scope: Scope, id: string, action: 'pause' | 'resume' | 'stop') {
+    const design = await this.get(scope, id);
+    if (!design) return null;
+    if (!['queued', 'processing', 'paused'].includes(design.status)) {
+      throw httpError(409, 'DESIGN_NOT_ACTIVE', 'This design has no active job to control.');
+    }
+    const { garmentDesignQueue } = await import('../../queues/garmentDesign.queue');
+    const job = design.processingJobId
+      ? await garmentDesignQueue.getJob(design.processingJobId)
+      : null;
+    if (action === 'stop' && job && (await job.getState()) === 'waiting') {
+      await job.remove();
+    }
+    if (action === 'pause') {
+      design.processingControl = 'paused';
+      design.status = 'paused';
+      design.set('progress.message', 'Paused. Resume to continue generation.');
+    } else if (action === 'resume') {
+      design.processingControl = 'running';
+      design.status = job && (await job.getState()) === 'waiting' ? 'queued' : 'processing';
+      design.set('progress.message', 'Resuming generation.');
+    } else {
+      design.processingControl = 'stopped';
+      design.status = 'cancelled';
+      design.failureMessage = undefined;
+      design.set('progress.stage', 'failed');
+      design.set('progress.message', 'Generation stopped.');
+    }
+    await design.save();
+    return design;
+  }
+
   async review(
     scope: Scope,
     id: string,
@@ -335,7 +376,7 @@ export class GarmentDesignService {
     if (!design.output) {
       throw httpError(409, 'OUTPUT_NOT_READY', 'Only generated designs can be reviewed.');
     }
-    if (design.status === 'queued' || design.status === 'processing') {
+    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
       throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
     }
     design.status = input.decision;
@@ -547,7 +588,7 @@ export class GarmentDesignService {
             ? 'queued'
             : 'processing';
     return GarmentDesign.findOneAndUpdate(
-      { _id: id, organizationId },
+      { _id: id, organizationId, processingControl: { $ne: 'paused' } },
       {
         $set: {
           status,

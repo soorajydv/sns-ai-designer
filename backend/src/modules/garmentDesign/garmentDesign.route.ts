@@ -6,6 +6,7 @@ import { env } from '../../config/env';
 import { requireHostIdentity } from '../../middleware/requireHostIdentity';
 import {
   createDesign,
+  controlProcessing,
   createShare,
   downloadOutput,
   downloadSharedFile,
@@ -67,6 +68,7 @@ router.get('/:id/activities', listDesignActivities);
 router.get('/:id/files/:type', downloadOutput);
 router.post('/:id/images', upload.single('image'), uploadImage);
 router.post('/:id/process', startProcessing);
+router.post('/:id/jobs/:action', controlProcessing);
 router.post('/:id/regenerate', regenerateDesign);
 router.post('/:id/review', reviewDesign);
 router.patch('/:id/components', updateComponents);

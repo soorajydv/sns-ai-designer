@@ -140,6 +140,8 @@ export const api = {
     return request<GarmentDesign>(`${designs}/${id}/images`, { method: 'POST', body: form });
   },
   queue: (id: string) => request<GarmentDesign>(`${designs}/${id}/process`, { method: 'POST' }),
+  controlJob: (id: string, action: 'pause' | 'resume' | 'stop') =>
+    request<GarmentDesign>(`${designs}/${id}/jobs/${action}`, { method: 'POST' }),
   regenerate: (id: string, prompt?: string) =>
     request<GarmentDesign>(`${designs}/${id}/regenerate`, {
       method: 'POST',

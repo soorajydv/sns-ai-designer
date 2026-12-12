@@ -108,6 +108,7 @@ const garmentDesignSchema = new Schema(
     components: { type: [componentSchema], default: [] },
     failureMessage: { type: String },
     processingJobId: { type: String },
+    processingControl: { type: String, enum: ['running', 'paused', 'stopped'], default: 'running' },
     output: { type: outputSchema },
     versions: { type: [outputSchema], default: [] },
     shares: { type: [shareSchema], default: [] },
