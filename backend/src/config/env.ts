@@ -20,4 +20,11 @@ export const env = {
   redisQueueName: process.env.REDIS_QUEUE_NAME ?? 'garment-design-processing',
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
   openaiImageModel: process.env.OPENAI_IMAGE_MODEL ?? 'gpt-image-2.6-sunburst',
+  openaiImageSize: process.env.OPENAI_IMAGE_SIZE ?? '1536x1024',
+  /** Vision model that names the detected cutout pieces. Set to "off" to skip AI labelling. */
+  openaiVisionModel: process.env.OPENAI_VISION_MODEL ?? 'gpt-5.4-mini',
+  /** Resolution written into the PSD/PDF so print software sizes the sheet consistently. */
+  printDpi: Number(process.env.PRINT_DPI ?? 150),
+  /** Default lifetime of a share link, in days. */
+  shareLinkDays: Number(process.env.SHARE_LINK_DAYS ?? 14),
 };

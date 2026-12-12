@@ -1,11 +1,10 @@
-import { access } from 'node:fs/promises';
-import path from 'node:path';
 import type { Job } from 'bullmq';
 import { Worker } from 'bullmq';
 import { env } from '../config/env';
+import { activityService, systemActor } from '../modules/garmentDesign/activity.service';
+import { designOutputService } from '../modules/garmentDesign/designOutput.service';
+import type { ProgressStage } from '../modules/garmentDesign/garmentDesign.constants';
 import { GarmentDesign } from '../modules/garmentDesign/garmentDesign.model';
-import { openAIImageService } from '../modules/garmentDesign/openaiImage.service';
-import { psdExportService } from '../modules/garmentDesign/psdExport.service';
 import { garmentDesignService } from '../modules/garmentDesign/garmentDesign.service';
 import type { GarmentDesignJobData } from '../queues/garmentDesign.queue';
 import { createRedisConnection } from '../queues/redisConnection';
@@ -14,7 +13,7 @@ import { logger } from '../utils/logger';
 async function setProgress(
   job: Job<GarmentDesignJobData>,
   percent: number,
-  stage: 'analyzing' | 'extracting' | 'assembling-psd' | 'complete' | 'failed',
+  stage: Exclude<ProgressStage, 'not-started' | 'queued'>,
   message: string,
 ): Promise<void> {
   await job.updateProgress(percent);
@@ -25,6 +24,22 @@ async function setProgress(
   });
 }
 
+/** OpenAI and file errors can be long or technical; keep what helps the user act on them. */
+function friendlyFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : 'Unknown error.';
+  const status = (error as { status?: number }).status;
+  if ((error as { code?: string }).code === 'OPENAI_KEY_MISSING') {
+    return 'Image generation is not configured (OPENAI_API_KEY is missing). Contact an administrator.';
+  }
+  if (status === 401) return 'OpenAI rejected the API key. Contact an administrator.';
+  if (status === 429)
+    return 'OpenAI is rate limiting requests or the quota is used up. Retry in a few minutes.';
+  if (status === 400 && /safety|moderation/i.test(message)) {
+    return 'OpenAI declined this image or brief under its safety rules. Adjust the brief or mockup and retry.';
+  }
+  return message.slice(0, 500);
+}
+
 export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
   env.redisQueueName,
   async (job) => {
@@ -33,46 +48,55 @@ export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
       organizationId: job.data.organizationId,
     });
     if (!design) throw new Error('Design was deleted before processing started.');
+    const ref = {
+      id: design.id as string,
+      organizationId: design.organizationId,
+      customerId: design.customerId,
+      title: design.title,
+    };
 
     await setProgress(job, 5, 'analyzing', 'Worker started. Validating the uploaded mockup.');
-    const asset = design.assets[0];
-    if (!asset) throw new Error('No reference image is attached to this design.');
-
-    const storageName = asset.storageName;
-    if (path.basename(storageName) !== storageName) {
-      throw new Error('The stored reference image path is invalid.');
-    }
-    const originalImagePath = path.resolve(env.uploadDir, storageName);
-    await access(originalImagePath);
-
-    await setProgress(job, 20, 'analyzing', 'Sending the jersey mockup and brief to OpenAI.');
-    const generated = await openAIImageService.createCuttingSheet(design, originalImagePath);
-    logger.info(
-      `OpenAI image edit completed for design ${design.id} (${generated.requestId ?? 'no request id'}).`,
+    await activityService.record(
+      ref,
+      'design.processing-started',
+      systemActor,
+      'Generation started.',
+      {
+        jobId: job.id,
+      },
     );
 
-    await setProgress(
-      job,
-      76,
-      'extracting',
-      'Cutting-sheet image received. Preparing Photoshop layers.',
+    const result = await designOutputService.generate(design, (percent, stage, message) =>
+      setProgress(job, percent, stage, message),
     );
-    await setProgress(job, 86, 'assembling-psd', 'Building and validating the Photoshop document.');
-    const output = await psdExportService.create(design, originalImagePath, generated.imageBuffer);
-    design.output = {
-      previewFilename: output.previewFilename,
-      psdFilename: output.psdFilename,
-      width: output.width,
-      height: output.height,
-      model: generated.model,
-      generatedAt: new Date(),
-    };
+    design.status = 'ready-for-review';
+    design.failureMessage = undefined;
+    design.review = undefined;
     await design.save();
+    logger.info(
+      `Design ${design.id} v${result.output.version}: ${result.pieceCount} pieces (${result.requestId ?? 'no request id'}).`,
+    );
+
+    const summary = result.layered
+      ? `${result.pieceCount} cutout pieces in separate layers`
+      : `single-layer sheet (${result.extractionNote ?? 'pieces could not be separated'})`;
     await setProgress(
       job,
       100,
       'complete',
-      'Cutting sheet and Photoshop file are ready for review.',
+      `Version ${result.output.version} is ready: ${summary}. Review it before printing.`,
+    );
+    await activityService.record(
+      ref,
+      'design.generated',
+      systemActor,
+      `Generated version ${result.output.version}: ${summary}.`,
+      {
+        version: result.output.version,
+        pieceCount: result.pieceCount,
+        layered: result.layered,
+        model: result.output.model,
+      },
     );
   },
   {
@@ -88,13 +112,29 @@ garmentDesignWorker.on('completed', (job) => logger.info(`Job ${job.id} complete
 garmentDesignWorker.on('failed', (job, error) => {
   if (!job) return;
   const percent = typeof job.progress === 'number' ? job.progress : 0;
+  const message = friendlyFailure(error);
+  logger.error(`Job ${job.id} failed: ${error.message}`);
   void garmentDesignService
     .updateProgress(job.data.designId, job.data.organizationId, {
       percent,
       stage: 'failed',
-      message: error.message,
+      message,
     })
-    .then(() => logger.error(`Job ${job.id} failed: ${error.message}`))
+    .then((design) => {
+      if (!design) return;
+      return activityService.record(
+        {
+          id: design.id as string,
+          organizationId: design.organizationId,
+          customerId: design.customerId,
+          title: design.title,
+        },
+        'design.failed',
+        systemActor,
+        `Generation failed: ${message}`,
+        { jobId: job.id },
+      );
+    })
     .catch((updateError: unknown) => {
       logger.error(
         `Job ${job.id} failed and its status could not be saved: ${updateError instanceof Error ? updateError.message : 'Unknown error'}`,
