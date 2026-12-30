@@ -46,7 +46,7 @@ export function SharedDesignPage({ token }: { token: string }) {
     );
   }
 
-  const file = (type: 'psd' | 'pdf' | 'preview', inline = false) =>
+  const file = (type: 'psd' | 'pdf' | 'preview' | 'jpg', inline = false) =>
     api.sharedFileUrl(token, type, inline);
   const pieces = design.components.filter((c) => c.kind !== 'notes' && c.kind !== 'overview');
   const approved = design.status === 'approved';
@@ -119,18 +119,9 @@ export function SharedDesignPage({ token }: { token: string }) {
               </div>
             </header>
             <div className="card-body shared-actions">
-              <a
-                className="btn btn-primary btn-block"
-                href={file('pdf', true)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <Icon name="printer" />
-                Open print PDF
-              </a>
-              <a className="btn btn-secondary btn-block" href={file('pdf')}>
-                <Icon name="download" />
-                Download PDF
+              <a className="btn btn-primary btn-block" href={file('preview')}>
+                <Icon name="image" />
+                Download full-size PNG
               </a>
               {design.share.allowPsd && (
                 <a className="btn btn-secondary btn-block" href={file('psd')}>
@@ -138,13 +129,23 @@ export function SharedDesignPage({ token }: { token: string }) {
                   Download Photoshop file (PSD)
                 </a>
               )}
-              <a className="btn btn-ghost btn-block" href={file('preview')}>
+              <a className="btn btn-secondary btn-block" href={file('jpg')}>
                 <Icon name="image" />
-                Download sheet image (PNG)
+                Download full-size JPG
               </a>
-              <button className="btn btn-ghost btn-block" onClick={() => window.print()}>
-                Print this page
-              </button>
+              <a
+                className="btn btn-ghost btn-block"
+                href={file('pdf', true)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Icon name="printer" />
+                Open A4 overview (PDF)
+              </a>
+              <a className="btn btn-ghost btn-block" href={file('pdf')}>
+                <Icon name="download" />
+                Download PDF
+              </a>
             </div>
           </section>
 
@@ -156,12 +157,17 @@ export function SharedDesignPage({ token }: { token: string }) {
             </header>
             <ol className="next-list card-body">
               <li>
-                <strong>Use the PDF for printing.</strong>
-                <span>Page 1 is the full sheet; each following page is one piece.</span>
+                <strong>Print from the PNG{design.share.allowPsd ? ' or PSD' : ''}.</strong>
+                <span>
+                  {design.output.dpi
+                    ? `The sheet is ${((design.output.width / design.output.dpi) * 2.54).toFixed(1)} × ${((design.output.height / design.output.dpi) * 2.54).toFixed(1)} cm at ${design.output.dpi} DPI.`
+                    : 'These hold the full-resolution sheet.'}{' '}
+                  The PDF is a reduced A4 overview, not for cutting.
+                </span>
               </li>
               <li>
                 <strong>Print at 100% / actual size.</strong>
-                <span>Turn off “fit to page” so the pieces keep their scale.</span>
+                <span>Turn off “fit to page” so the pieces keep their size.</span>
               </li>
               {design.share.allowPsd && (
                 <li>

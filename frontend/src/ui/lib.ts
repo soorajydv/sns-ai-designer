@@ -67,6 +67,19 @@ export function useDebounced<T>(value: T, delay = 300): T {
   return debounced;
 }
 
+/** True while the screen matches a media query; updates when it is resized or rotated. */
+export function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const onChange = () => setMatches(list.matches);
+    onChange();
+    list.addEventListener('change', onChange);
+    return () => list.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
 /** Runs `callback` every `ms` while `active`; always calls the latest callback. */
 export function useInterval(callback: () => void, ms: number, active: boolean): void {
   const saved = useRef(callback);
@@ -127,6 +140,10 @@ export const actionLabel: Record<ActivityAction, string> = {
   'design.failed': 'Generation failed',
   'design.components-updated': 'Pieces edited',
   'design.psd-rebuilt': 'PSD rebuilt',
+  'design.logo-uploaded': 'Logo uploaded',
+  'design.marks-updated': 'Logo and text boxes corrected',
+  'players.requested': 'Player files requested',
+  'players.generated': 'Player files made',
   'design.approved': 'Approved',
   'design.revision-requested': 'Changes requested',
   'design.regenerated': 'Regeneration requested',
@@ -139,7 +156,7 @@ export const actionLabel: Record<ActivityAction, string> = {
 
 export function actionTone(action: ActivityAction): string {
   if (action === 'design.failed') return 'bad';
-  if (action === 'design.approved' || action === 'design.generated') return 'good';
+  if (['design.approved', 'design.generated', 'players.generated'].includes(action)) return 'good';
   if (action.startsWith('share.')) return 'share';
   if (action === 'file.downloaded') return 'file';
   if (action === 'design.revision-requested') return 'warn';

@@ -27,6 +27,9 @@ const GROUPS: Array<{ key: string; label: string; actions: ActivityAction[] }> =
       'design.generated',
       'design.failed',
       'design.regenerated',
+      'design.logo-uploaded',
+      'players.requested',
+      'players.generated',
     ],
   },
   {
@@ -35,6 +38,7 @@ const GROUPS: Array<{ key: string; label: string; actions: ActivityAction[] }> =
     actions: [
       'design.components-updated',
       'design.psd-rebuilt',
+      'design.marks-updated',
       'design.approved',
       'design.revision-requested',
     ],
@@ -210,7 +214,7 @@ export function ActivityPage({ route, session }: { route: Route; session: Sessio
             onClick={() => setShowMore((s) => !s)}
           >
             <Icon name="filter" />
-            More filters
+            Filters
           </button>
           {activeFilters > 0 && (
             <button className="btn btn-ghost" onClick={clearFilters}>
@@ -272,30 +276,30 @@ export function ActivityPage({ route, session }: { route: Route; session: Sessio
 
         <div className={`table-wrap ${loading ? 'is-loading' : ''}`}>
           {data && data.items.length > 0 ? (
-            <table className="table">
+            <table className="table table-stack">
               <thead>
                 <tr>
                   <th>When</th>
                   <th>Event</th>
                   <th>Design</th>
-                  <th className="hide-sm">Done by</th>
-                  <th className="hide-md">Details</th>
+                  <th>Done by</th>
+                  <th>Details</th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.map((a) => (
                   <tr key={a._id}>
-                    <td className="nowrap" title={formatDate(a.createdAt)}>
+                    <td data-label="When" className="nowrap" title={formatDate(a.createdAt)}>
                       {timeAgo(a.createdAt)}
                       <small className="cell-sub">{formatDate(a.createdAt)}</small>
                     </td>
-                    <td>
+                    <td data-label="Event" className="stack-title">
                       <span className={`event event-${actionTone(a.action)}`}>
                         <i />
                         {actionLabel[a.action] ?? a.action}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Design">
                       <a href={`#/designs/${a.designId}`} className="design-name">
                         {a.designTitle}
                       </a>
@@ -308,7 +312,7 @@ export function ActivityPage({ route, session }: { route: Route; session: Sessio
                         </button>
                       )}
                     </td>
-                    <td className="hide-sm">
+                    <td data-label="Done by">
                       {a.actorType === 'user' ? (
                         <>
                           <span className="mono">{a.actorId}</span>
@@ -320,7 +324,9 @@ export function ActivityPage({ route, session }: { route: Route; session: Sessio
                         'Printer link'
                       )}
                     </td>
-                    <td className="hide-md message-cell">{a.message}</td>
+                    <td data-label="Details" className="message-cell">
+                      {a.message}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -2,10 +2,14 @@ import type {
   ActivityPage,
   FileType,
   GarmentDesign,
+  DesignMark,
   DesignPage,
+  Player,
   Session,
   ShareLink,
   SharedDesign,
+  SizeChart,
+  SizeSpec,
 } from './types';
 import { logger } from './logger';
 
@@ -91,7 +95,9 @@ async function fetchFile(path: string, fallbackName: string): Promise<Downloaded
   const response = await timedFetch(path, { headers: await authHeaders() });
   if (!response.ok) throw new Error(await errorMessage(response, 'Could not download this file.'));
   const disposition = response.headers.get('Content-Disposition') ?? '';
-  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+  // The encoded form carries non-Latin names; the plain one is the fallback.
+  const match =
+    /filename\*=UTF-8''([^;]+)/i.exec(disposition) ?? /filename="?([^";]+)"?/i.exec(disposition);
   return {
     blob: await response.blob(),
     filename: match ? decodeURIComponent(match[1]) : fallbackName,
@@ -139,6 +145,44 @@ export const api = {
     form.append('image', file);
     return request<GarmentDesign>(`${designs}/${id}/images`, { method: 'POST', body: form });
   },
+  sizeChart: () => request<SizeChart>(`${designs}/size-chart`),
+  saveSizeChart: (sizes: SizeSpec[]) =>
+    request<SizeChart>(`${designs}/size-chart`, { method: 'PUT', body: JSON.stringify({ sizes }) }),
+  resetSizeChart: () => request<SizeChart>(`${designs}/size-chart`, { method: 'DELETE' }),
+
+  uploadLogo: (id: string, file: File, removeBackground: boolean) => {
+    const form = new FormData();
+    form.append('removeBackground', String(removeBackground));
+    form.append('image', file);
+    return request<GarmentDesign>(`${designs}/${id}/logos`, { method: 'POST', body: form });
+  },
+  logo: (id: string, logoId: string) => fetchFile(`${designs}/${id}/logos/${logoId}`, 'logo.png'),
+  deleteLogo: (id: string, logoId: string) =>
+    request<GarmentDesign>(`${designs}/${id}/logos/${logoId}`, { method: 'DELETE' }),
+  marks: (id: string) =>
+    request<{ marks: DesignMark[] | null; reviewed: boolean }>(`${designs}/${id}/marks`),
+  saveMarks: (id: string, marks: DesignMark[]) =>
+    request<GarmentDesign>(`${designs}/${id}/marks`, {
+      method: 'PUT',
+      body: JSON.stringify({ marks }),
+    }),
+
+  savePlayers: (id: string, players: Player[]) =>
+    request<GarmentDesign>(`${designs}/${id}/players`, {
+      method: 'PUT',
+      body: JSON.stringify({ players }),
+    }),
+  startPlayerFiles: (id: string, formats: Array<'png' | 'psd'>) =>
+    request<GarmentDesign>(`${designs}/${id}/player-files`, {
+      method: 'POST',
+      body: JSON.stringify({ formats }),
+    }),
+  stopPlayerFiles: (id: string) =>
+    request<GarmentDesign>(`${designs}/${id}/player-files/stop`, { method: 'POST' }),
+  playerFile: (id: string, index: number, format: 'png' | 'psd') =>
+    fetchFile(`${designs}/${id}/player-files/${index}/${format}`, `player-${index + 1}.${format}`),
+  playerZip: (id: string) => fetchFile(`${designs}/${id}/player-files/zip`, 'players.zip'),
+
   queue: (id: string) => request<GarmentDesign>(`${designs}/${id}/process`, { method: 'POST' }),
   controlJob: (id: string, action: 'pause' | 'resume' | 'stop') =>
     request<GarmentDesign>(`${designs}/${id}/jobs/${action}`, { method: 'POST' }),

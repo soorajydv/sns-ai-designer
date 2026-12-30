@@ -10,6 +10,7 @@ import { DesignDetailPage } from './pages/DesignDetailPage';
 import { DesignsPage } from './pages/DesignsPage';
 import { NewDesignPage } from './pages/NewDesignPage';
 import { SharedDesignPage } from './pages/SharedDesignPage';
+import { SizeChartPage } from './pages/SizeChartPage';
 
 const roleLabel = { customer: 'Customer', admin: 'Admin', designer: 'Designer' } as const;
 
@@ -19,7 +20,6 @@ export function App() {
   const [signedIn, setSignedIn] = useState(() => hostConnected || hasDemoToken());
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
   const onSharePage = route.segments[0] === 'share';
 
   useEffect(() => {
@@ -30,7 +30,9 @@ export function App() {
       .catch((e: unknown) => setError(errorText(e, 'Could not load your account.')));
   }, [signedIn, onSharePage, session]);
 
-  useEffect(() => setMenuOpen(false), [route.path]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [route.path]);
 
   // Share links are public: printers open them without an account.
   if (onSharePage && route.segments[1]) {
@@ -61,92 +63,94 @@ export function App() {
   let page = null;
   if (session) {
     if (section === 'new') page = <NewDesignPage />;
+    else if (section === 'sizes') page = <SizeChartPage session={session} />;
     else if (section === 'activity') page = <ActivityPage route={route} session={session} />;
     else if (section === 'designs' && route.segments[1])
       page = <DesignDetailPage id={route.segments[1]} session={session} />;
     else page = <DesignsPage route={route} session={session} />;
   }
 
-  const nav: Array<{ key: string; label: string; href: string; icon: IconName }> = [
-    { key: 'designs', label: 'Designs', href: '#/designs', icon: 'designs' },
-    { key: 'new', label: 'New design', href: '#/new', icon: 'plus' },
-    { key: 'activity', label: 'Activity log', href: '#/activity', icon: 'activity' },
+  const nav: Array<{ key: string; label: string; short: string; href: string; icon: IconName }> = [
+    { key: 'designs', label: 'Designs', short: 'Designs', href: '#/designs', icon: 'designs' },
+    { key: 'sizes', label: 'Size chart', short: 'Sizes', href: '#/sizes', icon: 'ruler' },
+    { key: 'activity', label: 'Activity', short: 'Activity', href: '#/activity', icon: 'activity' },
   ];
+  const link = (item: (typeof nav)[number], label: string) => (
+    <a
+      key={item.key}
+      href={item.href}
+      className={section === item.key ? 'active' : ''}
+      aria-current={section === item.key ? 'page' : undefined}
+    >
+      <Icon name={item.icon} size={18} />
+      <span>{label}</span>
+    </a>
+  );
 
   return (
-    <div className={`app ${menuOpen ? 'menu-open' : ''}`}>
-      <aside className="sidebar">
-        <a href="#/designs" className="sidebar-brand">
-          <Brand subtitle="Mockup to print files" />
-        </a>
-        <nav className="sidebar-nav" aria-label="Main">
-          {nav.map((item) => (
-            <a
-              key={item.key}
-              href={item.href}
-              className={section === item.key ? 'active' : ''}
-              aria-current={section === item.key ? 'page' : undefined}
-            >
-              <Icon name={item.icon} />
-              {item.label}
-            </a>
-          ))}
-        </nav>
-
-        <div className="sidebar-help">
-          <strong>How it works</strong>
-          <ol>
-            <li>Upload the garment mockup and order brief.</li>
-            <li>AI draws the flat cutout pieces.</li>
-            <li>Check the pieces and approve.</li>
-            <li>Send the PSD and PDF to your printer.</li>
-          </ol>
+    <div className={`app section-${section}`}>
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById('main')?.focus();
+        }}
+      >
+        Skip to content
+      </a>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <a href="#/designs" className="topbar-brand" aria-label="Garment Studio, all designs">
+            <Brand />
+          </a>
+          <nav className="topnav" aria-label="Main">
+            {nav.map((item) => link(item, item.label))}
+          </nav>
+          <a className="btn btn-primary topbar-new" href="#/new">
+            <Icon name="plus" />
+            New design
+          </a>
+          <div className="account">
+            <span className="account-text">
+              <strong>
+                {hostConnected ? 'Workspace account' : session ? roleLabel[session.role] : '…'}
+              </strong>
+              <small>
+                {session?.role === 'customer'
+                  ? 'Own designs'
+                  : session
+                    ? 'All designs'
+                    : 'Connecting'}
+              </small>
+            </span>
+            {!hostConnected && (
+              <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={signOut}>
+                <Icon name="logout" size={18} />
+              </button>
+            )}
+          </div>
         </div>
-
-        <div className="sidebar-account">
-          <span className="avatar">
-            <Icon name="user" />
-          </span>
-          <span className="account-text">
-            <strong>
-              {hostConnected ? 'Workspace account' : session ? roleLabel[session.role] : '…'}
-            </strong>
-            <small>
-              {session?.role === 'customer'
-                ? 'Sees own designs'
-                : session
-                  ? 'Reviews all designs'
-                  : 'Connecting'}
-            </small>
-          </span>
-          {!hostConnected && (
-            <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={signOut}>
-              <Icon name="logout" />
-            </button>
-          )}
-        </div>
-      </aside>
-
-      <header className="mobile-bar">
-        <a href="#/designs">
-          <Brand />
-        </a>
-        <button
-          className="btn btn-secondary btn-sm"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-        >
-          Menu
-        </button>
       </header>
-      <div className="scrim" onClick={() => setMenuOpen(false)} />
 
-      <main className="main">
-        <div className="main-inner">
-          <ErrorBanner message={error} onClose={() => setError('')} />
-          {page ?? (!error && <div className="page-loading">Loading your workspace…</div>)}
-        </div>
+      <main className="main" id="main" tabIndex={-1}>
+        <ErrorBanner message={error} onClose={() => setError('')} />
+        {page ?? (!error && <div className="page-loading">Loading your workspace…</div>)}
       </main>
+
+      <nav className="tabbar" aria-label="Main, mobile">
+        {link(nav[0], nav[0].short)}
+        {link(nav[1], nav[1].short)}
+        {link(nav[2], nav[2].short)}
+        <a
+          href="#/new"
+          className={`tabbar-new ${section === 'new' ? 'active' : ''}`}
+          aria-current={section === 'new' ? 'page' : undefined}
+        >
+          <Icon name="plus" size={18} />
+          <span>New</span>
+        </a>
+      </nav>
     </div>
   );
 }
@@ -154,12 +158,15 @@ export function App() {
 function DemoSignIn({ onSignIn }: { onSignIn: (role: 'customer' | 'admin') => void }) {
   return (
     <main className="signin">
+      <div className="signin-art" aria-hidden="true">
+        <PatternArt />
+      </div>
       <div className="signin-panel">
-        <Brand subtitle="Mockup to print files" />
-        <h1>Sign in to continue</h1>
+        <Brand />
+        <h1>From jersey mockup to cut-ready files</h1>
         <p>
-          Turn a garment mockup into print-ready cutout pieces, then share a layered Photoshop file
-          and a print PDF with your printer.
+          Upload a picture. Get flat pattern pieces, a layered Photoshop file and one print file per
+          player.
         </p>
         <div className="signin-options">
           <button className="signin-option" onClick={() => onSignIn('customer')}>
@@ -188,5 +195,24 @@ function DemoSignIn({ onSignIn }: { onSignIn: (role: 'customer' | 'admin') => vo
         </p>
       </div>
     </main>
+  );
+}
+
+/** Flat jersey pieces laid out as a cutting marker. */
+function PatternArt() {
+  return (
+    <svg viewBox="0 0 620 720" preserveAspectRatio="xMidYMid meet">
+      <g className="art-piece">
+        <path d="M105 60 40 90c8 50 2 95-22 118v300h270V208c-24-23-30-68-22-118l-65-30c-4 46-88 46-96 0Z" />
+        <path d="M405 60 340 90c8 50 2 95-22 118v300h270V208c-24-23-30-68-22-118l-65-30c-10 16-86 16-96 0Z" />
+        <path d="M20 612c44-8 50-76 132-76s88 68 132 76l-22 72H42Z" />
+        <path d="M322 612c44-8 50-76 132-76s88 68 132 76l-22 72H344Z" />
+      </g>
+      <g className="art-mark">
+        <path d="M153 230v210M143 240l10-14 10 14M143 430l10 14 10-14" />
+        <path d="M453 230v210M443 240l10-14 10 14M443 430l10 14 10-14" />
+        <path d="M152 566v88M454 566v88" />
+      </g>
+    </svg>
   );
 }

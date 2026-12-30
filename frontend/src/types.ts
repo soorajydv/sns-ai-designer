@@ -36,6 +36,10 @@ export const ACTIVITY_ACTIONS = [
   'design.failed',
   'design.components-updated',
   'design.psd-rebuilt',
+  'design.logo-uploaded',
+  'design.marks-updated',
+  'players.requested',
+  'players.generated',
   'design.approved',
   'design.revision-requested',
   'design.regenerated',
@@ -47,7 +51,7 @@ export const ACTIVITY_ACTIONS = [
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
-export type FileType = 'psd' | 'pdf' | 'preview' | 'thumbnail' | 'original';
+export type FileType = 'psd' | 'pdf' | 'preview' | 'jpg' | 'thumbnail' | 'original';
 export type Role = 'customer' | 'admin' | 'designer';
 
 export interface Session {
@@ -65,6 +69,7 @@ export interface DesignOutput {
   pieceCount?: number;
   layeredPieces?: boolean;
   model: string;
+  notes?: string[];
   prompt?: string;
   reason?: 'initial' | 'regenerated' | 'rebuilt';
   generatedAt: string;
@@ -92,7 +97,80 @@ export interface ShareLink {
   lastAccessedAt?: string;
 }
 
+export type MarkRole =
+  'player-name' | 'player-number' | 'logo' | 'sponsor' | 'size-label' | 'other';
+export type MarkAction = 'keep' | 'remove' | 'replace' | 'place';
+
+/** A logo or text box on the mockup; coordinates are 0–1 fractions of the image. */
+export interface DesignMark {
+  id?: string;
+  text: string;
+  role: MarkRole;
+  action: MarkAction;
+  logoId?: string;
+  box: { x1: number; y1: number; x2: number; y2: number };
+}
+
+export interface DesignLogo {
+  _id: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
+export interface Player {
+  name: string;
+  number: string;
+  size: string;
+  quantity: number;
+}
+
+export interface PlayerRun {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  formats: string[];
+  version: number;
+  done: number;
+  total: number;
+  message?: string;
+  files: Array<{
+    index: number;
+    label: string;
+    stem: string;
+    png: boolean;
+    psd: boolean;
+    error?: string;
+  }>;
+}
+
+export type SizeMeasurement =
+  | 'chest'
+  | 'length'
+  | 'shoulder'
+  | 'shoulderDrop'
+  | 'armhole'
+  | 'neckWidth'
+  | 'frontNeckDepth'
+  | 'backNeckDepth'
+  | 'sleeveLength'
+  | 'bicep'
+  | 'capHeight'
+  | 'sleeveOpening'
+  | 'collarLength'
+  | 'collarHeight';
+export type SizeSpec = { label: string } & Record<SizeMeasurement, number>;
+export interface SizeChart {
+  confirmed: boolean;
+  sizes: SizeSpec[];
+  updatedAt?: string;
+}
+
 export interface GarmentDesign {
+  /** True when boxes can be corrected and player files made for this design. */
+  canCorrect?: boolean;
+  logos?: DesignLogo[];
+  players?: Player[];
+  playerRun?: PlayerRun;
   _id: string;
   title: string;
   garmentType: string;

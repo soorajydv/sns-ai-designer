@@ -52,7 +52,7 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
   const group = STATUS_GROUPS.find((g) => g.key === view);
   const filters: Query = {
     page: Number(query.get('page', '1')) || 1,
-    pageSize: Number(query.get('pageSize', '10')) || 10,
+    pageSize: Number(query.get('pageSize', '20')) || 20,
     q: query.get('q'),
     status: group?.statuses,
     garmentType: query.get('garmentType'),
@@ -143,10 +143,6 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
               <Icon name="export" />
               {exporting ? 'Exporting…' : 'Export CSV'}
             </button>
-            <a className="btn btn-primary" href="#/new">
-              <Icon name="plus" />
-              New design
-            </a>
           </>
         }
       />
@@ -154,15 +150,16 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
       {isFirstRun ? (
         <FirstRun />
       ) : (
-        <section className="card">
-          <div className="tabs tabs-underline" role="tablist" aria-label="Filter by stage">
+        <section>
+          <div className="scoreboard" role="tablist" aria-label="Filter by stage">
             <button
               role="tab"
               aria-selected={!group}
               className={!group ? 'active' : ''}
               onClick={() => query.set({ view: undefined })}
             >
-              All <span className="count">{totalAll}</span>
+              <strong>{totalAll}</strong>
+              <span>All</span>
             </button>
             {STATUS_GROUPS.map((g) => (
               <button
@@ -172,7 +169,8 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
                 className={group?.key === g.key ? 'active' : ''}
                 onClick={() => query.set({ view: g.key })}
               >
-                {g.label} <span className="count">{groupCount(g.statuses)}</span>
+                <strong>{groupCount(g.statuses)}</strong>
+                <span>{g.label}</span>
               </button>
             ))}
           </div>
@@ -215,7 +213,7 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
               onClick={() => setShowMore((s) => !s)}
             >
               <Icon name="filter" />
-              More filters
+              Filters
             </button>
             {activeFilters > 0 && (
               <button className="btn btn-ghost" onClick={clearFilters}>
@@ -258,104 +256,62 @@ export function DesignsPage({ route, session }: { route: Route; session: Session
 
           <ErrorBanner message={error} onClose={() => setError('')} />
 
-          <div className={`table-wrap ${loading ? 'is-loading' : ''}`}>
+          <div className={`gallery-wrap ${loading ? 'is-loading' : ''}`}>
             {data && data.items.length > 0 ? (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Design</th>
-                    <th>Status</th>
-                    <th className="hide-sm">Pieces</th>
-                    {reviewer && <th className="hide-md">Customer</th>}
-                    <th className="hide-sm">Last updated</th>
-                    <th className="col-actions">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.items.map((d) => (
-                    <tr
-                      key={d._id}
-                      className="row-link"
-                      onClick={() => navigate(`/designs/${d._id}`)}
-                    >
-                      <td>
-                        <div className="design-cell">
-                          {d.output || d.assets.length ? (
-                            <AuthedImage
-                              designId={d._id}
-                              type="thumbnail"
-                              version={d.output?.version}
-                              alt=""
-                              className="thumb"
-                            />
-                          ) : (
-                            <div className="thumb image-fallback">
-                              <Icon name="image" />
-                            </div>
-                          )}
-                          <div className="design-cell-text">
-                            <a
-                              href={`#/designs/${d._id}`}
-                              onClick={(e) => e.stopPropagation()}
-                              className="design-name"
-                            >
-                              {d.title}
-                            </a>
-                            <small>
-                              {d.garmentType}
-                              {d.orderReference ? ` · ${d.orderReference}` : ''}
-                              {d.output ? ` · v${d.output.version}` : ''}
-                            </small>
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        <StatusBadge status={d.status} />
-                        {isActive(d.status) && <JobProgress design={d} compact />}
-                        {d.status === 'failed' && d.failureMessage && (
-                          <small className="cell-error" title={d.failureMessage}>
-                            {d.failureMessage}
-                          </small>
-                        )}
-                      </td>
-                      <td className="hide-sm">
-                        {d.output ? (
-                          d.output.layeredPieces ? (
-                            `${d.output.pieceCount} layers`
-                          ) : (
-                            'Single layer'
-                          )
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                      {reviewer && <td className="hide-md mono">{d.customerId}</td>}
-                      <td className="hide-sm" title={formatDate(d.updatedAt)}>
+              <ul className="gallery">
+                {data.items.map((d) => (
+                  <li key={d._id} className="design-card">
+                    <div className="design-card-art">
+                      {d.output || d.assets.length ? (
+                        <AuthedImage
+                          designId={d._id}
+                          type="thumbnail"
+                          version={d.output?.version}
+                          alt=""
+                        />
+                      ) : (
+                        <span className="design-card-empty">
+                          <Icon name="image" size={26} />
+                          No mockup yet
+                        </span>
+                      )}
+                    </div>
+                    <div className="design-card-body">
+                      <a href={`#/designs/${d._id}`} className="design-card-title">
+                        {d.title}
+                      </a>
+                      <p>
+                        {[d.garmentType, d.orderReference, d.output && `v${d.output.version}`]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                      <StatusBadge status={d.status} />
+                      {isActive(d.status) && <JobProgress design={d} compact />}
+                      {d.status === 'failed' && d.failureMessage && (
+                        <small className="cell-error" title={d.failureMessage}>
+                          {d.failureMessage}
+                        </small>
+                      )}
+                    </div>
+                    <div className="design-card-foot">
+                      <span title={formatDate(d.updatedAt)}>
                         {timeAgo(d.updatedAt)}
-                      </td>
-                      <td className="col-actions">
-                        {d.output ? (
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            title="Download the layered Photoshop file"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void downloadPsd(d._id);
-                            }}
-                          >
-                            <Icon name="download" />
-                            PSD
-                          </button>
-                        ) : (
-                          <Icon name="right" />
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        {reviewer && <small>{d.customerId}</small>}
+                      </span>
+                      {d.output && (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          title="Download the layered Photoshop file"
+                          onClick={() => void downloadPsd(d._id)}
+                        >
+                          <Icon name="download" />
+                          PSD
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
             ) : (
               !loading && (
                 <EmptyState
@@ -406,7 +362,7 @@ function FirstRun() {
     },
     {
       icon: 'sparkle' as const,
-      title: 'AI draws the pieces',
+      title: 'AI reads your artwork',
       text: 'Front, back, sleeves and collar laid out flat with your artwork.',
     },
     {

@@ -8,7 +8,6 @@ import { errorText, formatBytes, navigate } from '../lib';
 const MAX_MB = 15;
 const ACCEPTED = ['image/png', 'image/jpeg', 'image/webp'];
 const GARMENTS = ['Jersey', 'T-shirt', 'Polo', 'Hoodie', 'Shorts', 'Other'];
-const SIZES = ['', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', 'Kids'];
 
 /** Turns the quick fields and free-text notes into the brief the AI and the printer read. */
 function composeBrief(fields: {
@@ -32,6 +31,8 @@ export function NewDesignPage() {
   const [title, setTitle] = useState('');
   const [garmentType, setGarmentType] = useState('Jersey');
   const [orderReference, setOrderReference] = useState('');
+  const [sizes, setSizes] = useState<string[]>([]);
+  const [logo, setLogo] = useState<File | null>(null);
   const [size, setSize] = useState('');
   const [playerName, setPlayerName] = useState('');
   const [playerNumber, setPlayerNumber] = useState('');
@@ -45,6 +46,13 @@ export function NewDesignPage() {
   const [error, setError] = useState('');
 
   const brief = composeBrief({ size, playerName, playerNumber, seamAllowance, notes });
+
+  useEffect(() => {
+    api
+      .sizeChart()
+      .then((chart) => setSizes(chart.sizes.map((s) => s.label)))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!image) {
@@ -70,6 +78,20 @@ export function NewDesignPage() {
     setImage(file);
     if (!title) setTitle(file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' '));
   }
+
+  // Screenshots can be pasted anywhere on the page (Ctrl/Cmd + V).
+  useEffect(() => {
+    function onPaste(event: ClipboardEvent) {
+      const file = Array.from(event.clipboardData?.files ?? []).find((f) =>
+        f.type.startsWith('image/'),
+      );
+      if (!file) return;
+      event.preventDefault();
+      pick(file);
+    }
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
 
   function onDrop(event: DragEvent) {
     event.preventDefault();
@@ -104,6 +126,10 @@ export function NewDesignPage() {
       createdId = design._id;
       setBusy('Uploading mockup…');
       await api.upload(design._id, image);
+      if (logo) {
+        setBusy('Uploading logo…');
+        await api.uploadLogo(design._id, logo, true);
+      }
       if (startNow) {
         setBusy('Starting generation…');
         await api.queue(design._id);
@@ -122,17 +148,13 @@ export function NewDesignPage() {
 
   return (
     <>
-      <a className="back-link" href="#/designs">
-        <Icon name="left" />
-        Designs
-      </a>
       <PageHeader
         title="New design"
-        description="Upload a garment mockup and tell us about the order. We’ll turn it into flat cutout pieces, a layered Photoshop file and a print PDF."
+        description="Add the jersey picture and describe what you need. You get flat pattern pieces as PSD, PNG, JPG and PDF."
       />
 
-      <div className="form-layout">
-        <form className="form-steps" onSubmit={submit} noValidate>
+      <form className="new-layout" onSubmit={submit} noValidate>
+        <div className="new-upload">
           <section className="card form-step">
             <header className="form-step-head">
               <span className={`step-num ${image ? 'done' : ''}`}>
@@ -174,7 +196,7 @@ export function NewDesignPage() {
                     <Icon name="upload" size={20} />
                   </span>
                   <strong>
-                    Drag an image here or <u>browse your files</u>
+                    Paste or drag an image here, or <u>browse your files</u>
                   </strong>
                   <small>JPG, PNG or WebP, up to {MAX_MB} MB, at least 256 px wide</small>
                   <input
@@ -184,6 +206,43 @@ export function NewDesignPage() {
                   />
                 </label>
               )}
+            </div>
+            <div className="logo-pick">
+              <div>
+                <strong>Logo file</strong> <span className="optional">Optional</span>
+                <small>
+                  {logo
+                    ? logo.name
+                    : 'Replaces a “YOUR LOGO” placeholder, or place it yourself after generating.'}
+                </small>
+              </div>
+              <div className="btn-group">
+                {logo && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLogo(null)}
+                  >
+                    Remove
+                  </button>
+                )}
+                <label className="btn btn-secondary btn-sm file-btn">
+                  {logo ? 'Change' : 'Add logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/svg+xml,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file && file.size > MAX_MB * 1024 * 1024)
+                        setError(
+                          `This logo is ${formatBytes(file.size)}. The limit is ${MAX_MB} MB.`,
+                        );
+                      else if (file) setLogo(file);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
             </div>
             <ul className="tips">
               <li>
@@ -200,7 +259,8 @@ export function NewDesignPage() {
               </li>
             </ul>
           </section>
-
+        </div>
+        <div className="new-details">
           <section className="card form-step">
             <header className="form-step-head">
               <span className={`step-num ${title.trim() ? 'done' : ''}`}>
@@ -253,15 +313,15 @@ export function NewDesignPage() {
               <div>
                 <h2>Production details</h2>
                 <p>
-                  Fill in what applies. The AI follows these exactly and never guesses sizes, so
-                  leave out anything you don’t know.
+                  Fill in what applies. AI cannot measure a picture, so leave out anything you don’t
+                  know.
                 </p>
               </div>
             </header>
             <div className="form-grid form-grid-4">
               <Field label="Size" optional>
                 <select value={size} onChange={(e) => setSize(e.target.value)}>
-                  {SIZES.map((s) => (
+                  {['', ...sizes].map((s) => (
                     <option key={s} value={s}>
                       {s || 'Not specified'}
                     </option>
@@ -292,7 +352,7 @@ export function NewDesignPage() {
               </Field>
             </div>
             <Field
-              label="Notes for the designer and printer"
+              label="Describe the design and any changes"
               optional
               hint={`${brief.length}/4000 characters in the full brief`}
             >
@@ -300,7 +360,7 @@ export function NewDesignPage() {
                 rows={5}
                 maxLength={3800}
                 placeholder={
-                  'Anything else that matters, for example:\n• Colour or artwork changes from the mockup\n• Logo or sponsor placement\n• Measurements you have (chest, body length, sleeve)\n• Fabric and cutting notes'
+                  'Describe the jersey and what the AI should change, for example:\n• Black jersey with scorpion artwork, round neck\n• Change the cyan to red\n• Remove the YOUR LOGO text\n• Fabric and cutting notes for the printer'
                 }
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
@@ -343,45 +403,30 @@ export function NewDesignPage() {
               </button>
             </div>
           </div>
-        </form>
+        </div>
+      </form>
 
-        <aside className="form-aside">
-          <section className="card">
-            <header className="card-header">
-              <div>
-                <h2>What happens next</h2>
-              </div>
-            </header>
-            <ol className="next-list">
-              <li>
-                <strong>AI draws the pieces</strong>
-                <span>Front, back, sleeves and collar are laid flat on a white sheet.</span>
-              </li>
-              <li>
-                <strong>Files are built for you</strong>
-                <span>
-                  Each piece gets its own named layer in a Photoshop file, plus a print PDF.
-                </span>
-              </li>
-              <li>
-                <strong>You check the result</strong>
-                <span>Confirm the pieces, or regenerate with clearer notes.</span>
-              </li>
-              <li>
-                <strong>Share with your printer</strong>
-                <span>Send a secure link. No account is needed to open it.</span>
-              </li>
-            </ol>
-          </section>
-          <div className="aside-note">
-            <Icon name="info" />
-            <p>
-              AI cannot measure a garment from a picture. Sizes come only from your details, and
-              every piece is marked “needs review” until someone confirms it.
-            </p>
-          </div>
-        </aside>
-      </div>
+      <section className="what-next">
+        <h2>What happens next</h2>
+        <ol>
+          <li>
+            <strong>AI reads your mockup</strong>
+            <span>It finds the logos, names and numbers. Your own artwork is then laid flat.</span>
+          </li>
+          <li>
+            <strong>Files are built</strong>
+            <span>A Photoshop file with separate layers, plus PNG, JPG and a print PDF.</span>
+          </li>
+          <li>
+            <strong>You check and correct</strong>
+            <span>Fix logos and text, add players, then approve.</span>
+          </li>
+          <li>
+            <strong>Send to your printer</strong>
+            <span>Share a secure link. No account is needed to open it.</span>
+          </li>
+        </ol>
+      </section>
     </>
   );
 }

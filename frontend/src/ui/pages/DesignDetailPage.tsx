@@ -17,6 +17,8 @@ import {
   StatusBadge,
   Tag,
 } from '../components';
+import { MarksSection } from '../MarksSection';
+import { PlayersSection } from '../PlayersSection';
 import type { IconName } from '../icons';
 import { Icon } from '../icons';
 import type { Tone } from '../lib';
@@ -46,7 +48,7 @@ const kindLabel: Record<string, string> = {
   other: 'Other',
 };
 
-type Section = 'pieces' | 'versions' | 'shares' | 'activity';
+type Section = 'pieces' | 'marks' | 'players' | 'versions' | 'shares' | 'activity';
 type ModalName = 'share' | 'regenerate' | 'revision' | 'edit' | null;
 
 function isShareLive(share: { revokedAt?: string; expiresAt: string }) {
@@ -78,7 +80,12 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
     setNotFound(false);
     void load();
   }, [load]);
-  useInterval(() => void load(), 2000, Boolean(design && isActive(design.status)));
+  const makingPlayers = ['queued', 'running'].includes(design?.playerRun?.status ?? '');
+  useInterval(
+    () => void load(),
+    2000,
+    Boolean(design && (isActive(design.status) || makingPlayers)),
+  );
 
   async function run(label: string, action: () => Promise<GarmentDesign | void>) {
     setBusy(label);
@@ -153,37 +160,28 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
         Designs
       </a>
 
-      <header className="page-header">
+      <header className="page-header detail-header">
         <div className="page-header-text">
-          <div className="eyebrow">
-            {design.garmentType}
-            {design.orderReference ? ` · Order ${design.orderReference}` : ''}
-          </div>
           <h1 className="title-with-badge">
             {design.title} <StatusBadge status={design.status} />
           </h1>
           <p>
-            Created {formatDate(design.createdAt)} · Updated {timeAgo(design.updatedAt)}
-            {design.output ? ` · Version ${design.output.version}` : ''}
+            {[
+              design.garmentType,
+              design.orderReference && `Order ${design.orderReference}`,
+              design.output && `Version ${design.output.version}`,
+              `Updated ${timeAgo(design.updatedAt)}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         </div>
-        {hasFiles && (
+        {/* The next-step panel offers sharing itself at these stages. */}
+        {hasFiles && !active && design.status !== 'approved' && reviewer && (
           <div className="page-header-actions">
-            <button className="btn btn-secondary" onClick={() => void openPdf()}>
-              <Icon name="printer" />
-              Print PDF
-            </button>
             <button className="btn btn-secondary" onClick={() => setModal('share')}>
               <Icon name="share" />
               Share with printer
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={Boolean(busy)}
-              onClick={() => void download('psd')}
-            >
-              <Icon name="download" />
-              Download PSD
             </button>
           </div>
         )}
@@ -193,18 +191,18 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
 
       <ErrorBanner message={error} onClose={() => setError('')} />
 
-      <NextStep
-        design={design}
-        reviewer={reviewer}
-        busy={Boolean(busy)}
-        run={run}
-        onModal={setModal}
-        onReviewPieces={reviewPieces}
-        onDownload={download}
-        onOpenPdf={openPdf}
-      />
-
       <div className="detail-grid">
+        <NextStep
+          design={design}
+          reviewer={reviewer}
+          busy={Boolean(busy)}
+          run={run}
+          onModal={setModal}
+          onReviewPieces={reviewPieces}
+          onDownload={download}
+          onOpenPdf={openPdf}
+        />
+
         <PreviewCard design={design} onDownload={download} />
 
         <div className="detail-side">
@@ -227,8 +225,8 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
                 </FileRow>
                 <FileRow
                   icon="printer"
-                  name="Print PDF"
-                  text="Full sheet plus one page per piece. Opens on any computer."
+                  name="A4 overview (PDF)"
+                  text="For checking and approval. Reduced to A4, so do not cut from it."
                 >
                   <button className="btn btn-secondary btn-sm" onClick={() => void openPdf()}>
                     Open
@@ -242,14 +240,23 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
                     <Icon name="download" />
                   </button>
                 </FileRow>
-                <FileRow icon="image" name="Cutout sheet (PNG)" text="A flat image of all pieces.">
+                <FileRow
+                  icon="image"
+                  name="Cutout sheet image"
+                  text={
+                    design.output?.dpi
+                      ? `All pieces on one image, ${design.output.width} × ${design.output.height} px at ${design.output.dpi} DPI.`
+                      : 'A flat image of all pieces.'
+                  }
+                >
                   <button
-                    className="icon-btn"
-                    title="Download PNG"
-                    aria-label="Download PNG"
+                    className="btn btn-secondary btn-sm"
                     onClick={() => void download('preview')}
                   >
-                    <Icon name="download" />
+                    PNG
+                  </button>
+                  <button className="btn btn-secondary btn-sm" onClick={() => void download('jpg')}>
+                    JPG
                   </button>
                 </FileRow>
               </ul>
@@ -259,6 +266,16 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
                   ? 'Files will appear here as soon as generation finishes.'
                   : 'No files yet. Generate the cutouts to create them.'}
               </p>
+            )}
+            {hasFiles && Boolean(design.output?.notes?.length) && (
+              <ul className="tips">
+                {design.output?.notes?.map((note) => (
+                  <li key={note}>
+                    <Icon name="info" size={14} />
+                    {note}
+                  </li>
+                ))}
+              </ul>
             )}
           </Card>
 
@@ -274,6 +291,8 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
             }
           >
             <dl className="details">
+              <dt>Created</dt>
+              <dd>{formatDate(design.createdAt)}</dd>
               <dt>Garment</dt>
               <dd>{design.garmentType}</dd>
               <dt>Order number</dt>
@@ -312,6 +331,8 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
           {(
             [
               ['pieces', 'Pieces', design.components?.length ?? 0],
+              ['marks', 'Fix logos & text', null],
+              ['players', 'Players', design.players?.length ?? 0],
               ['versions', 'Versions', design.versions?.length ?? 0],
               ['shares', 'Printer links', design.shares?.length ?? 0],
               ['activity', 'Activity', null],
@@ -338,6 +359,12 @@ export function DesignDetailPage({ id, session }: { id: string; session: Session
             onSaved={setDesign}
             onError={setError}
           />
+        )}
+        {section === 'marks' && (
+          <MarksSection design={design} locked={active} onChange={setDesign} onError={setError} />
+        )}
+        {section === 'players' && (
+          <PlayersSection design={design} locked={active} onChange={setDesign} onError={setError} />
         )}
         {section === 'versions' && <VersionsSection design={design} onDownload={download} />}
         {section === 'shares' && (
@@ -670,7 +697,7 @@ function NextStep({
           </button>
           <button className="btn btn-secondary" onClick={() => void onOpenPdf()}>
             <Icon name="printer" />
-            Print PDF
+            Open PDF
           </button>
           <button className="btn btn-ghost" onClick={() => void onDownload('psd')}>
             <Icon name="download" />
@@ -684,7 +711,6 @@ function NextStep({
   return (
     <section className={`next-step tone-${tone}`} aria-live="polite">
       <div className="next-step-main">
-        <span className="next-step-label">Next step</span>
         <h2>{title}</h2>
         {text && <div className="next-step-text">{text}</div>}
         {extra}
@@ -931,21 +957,21 @@ function PiecesSection({
         </Alert>
       )}
       <div className="table-wrap">
-        <table className="table table-compact">
+        <table className="table table-compact table-stack">
           <thead>
             <tr>
               <th>#</th>
               <th>Layer name</th>
               <th>Piece type</th>
-              <th className="hide-sm">Named by</th>
+              <th>Named by</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody>
             {(isEditing ? draft : pieces).map((piece, index) => (
               <tr key={piece._id}>
-                <td className="muted">{String(index + 1).padStart(2, '0')}</td>
-                <td>
+                <td className="muted stack-index">{String(index + 1).padStart(2, '0')}</td>
+                <td data-label="Layer name" className="stack-title">
                   {isEditing ? (
                     <input
                       className="input-sm"
@@ -958,7 +984,7 @@ function PiecesSection({
                     <strong>{piece.label}</strong>
                   )}
                 </td>
-                <td>
+                <td data-label="Piece type">
                   {isEditing ? (
                     <select
                       className="input-sm"
@@ -978,14 +1004,14 @@ function PiecesSection({
                     (kindLabel[piece.kind] ?? piece.kind)
                   )}
                 </td>
-                <td className="hide-sm muted">
+                <td data-label="Named by" className="muted">
                   {piece.labelSource === 'reviewer'
                     ? 'Reviewer'
                     : piece.labelSource === 'ai'
                       ? `AI${piece.confidence !== undefined ? ` (${Math.round(piece.confidence * 100)}% sure)` : ''}`
                       : 'Automatic'}
                 </td>
-                <td>
+                <td data-label="Status">
                   {isEditing ? (
                     <label className="checkbox checkbox-inline">
                       <input
@@ -1046,32 +1072,32 @@ function VersionsSection({
         Every version is kept, so you can always go back to earlier files.
       </p>
       <div className="table-wrap">
-        <table className="table table-compact">
+        <table className="table table-compact table-stack">
           <thead>
             <tr>
               <th>Version</th>
               <th>How it was made</th>
-              <th className="hide-sm">Pieces</th>
-              <th className="hide-sm">Date</th>
+              <th>Pieces</th>
+              <th>Date</th>
               <th className="col-actions">Download</th>
             </tr>
           </thead>
           <tbody>
             {versions.map((v) => (
               <tr key={v.version}>
-                <td>
+                <td data-label="Version" className="stack-title">
                   <strong>v{v.version}</strong>{' '}
                   {v.version === design.output?.version && <Tag tone="info">Current</Tag>}
                 </td>
-                <td>
+                <td data-label="How it was made">
                   {v.reason === 'rebuilt'
-                    ? 'Rebuilt after piece review'
+                    ? 'Rebuilt after corrections'
                     : v.reason === 'regenerated'
                       ? 'Regenerated by AI'
                       : 'First generation'}
                 </td>
-                <td className="hide-sm">{v.layeredPieces ? v.pieceCount : 'Single layer'}</td>
-                <td className="hide-sm">{formatDate(v.generatedAt)}</td>
+                <td data-label="Pieces">{v.layeredPieces ? v.pieceCount : 'Single layer'}</td>
+                <td data-label="Date">{formatDate(v.generatedAt)}</td>
                 <td className="col-actions">
                   <div className="btn-group">
                     <button
@@ -1091,6 +1117,12 @@ function VersionsSection({
                       onClick={() => void onDownload('preview', v.version)}
                     >
                       PNG
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void onDownload('jpg', v.version)}
+                    >
+                      JPG
                     </button>
                   </div>
                 </td>
@@ -1142,13 +1174,13 @@ function SharesSection({
       </div>
       {shares.length ? (
         <div className="table-wrap">
-          <table className="table table-compact">
+          <table className="table table-compact table-stack">
             <thead>
               <tr>
                 <th>Sent to</th>
                 <th>Status</th>
-                <th className="hide-sm">Expires</th>
-                <th className="hide-sm">Includes PSD</th>
+                <th>Expires</th>
+                <th>Includes PSD</th>
                 <th>Opened</th>
                 <th className="col-actions">
                   <span className="sr-only">Actions</span>
@@ -1164,16 +1196,16 @@ function SharesSection({
                     : 'Active';
                 return (
                   <tr key={share._id}>
-                    <td>
+                    <td data-label="Sent to" className="stack-title">
                       <strong>{share.label || 'Unnamed link'}</strong>
                       <small className="cell-sub">Created {formatDate(share.createdAt)}</small>
                     </td>
-                    <td>
+                    <td data-label="Status">
                       <Tag tone={state === 'Active' ? 'success' : 'neutral'}>{state}</Tag>
                     </td>
-                    <td className="hide-sm">{formatDate(share.expiresAt)}</td>
-                    <td className="hide-sm">{share.allowPsd ? 'Yes' : 'No'}</td>
-                    <td>
+                    <td data-label="Expires">{formatDate(share.expiresAt)}</td>
+                    <td data-label="Includes PSD">{share.allowPsd ? 'Yes' : 'No'}</td>
+                    <td data-label="Opened">
                       {share.accessCount} {share.accessCount === 1 ? 'time' : 'times'}
                       {share.lastAccessedAt && (
                         <small className="cell-sub">Last {timeAgo(share.lastAccessedAt)}</small>
