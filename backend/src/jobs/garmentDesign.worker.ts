@@ -6,6 +6,7 @@ import { designOutputService } from '../modules/garmentDesign/designOutput.servi
 import type { ProgressStage } from '../modules/garmentDesign/garmentDesign.constants';
 import { GarmentDesign } from '../modules/garmentDesign/garmentDesign.model';
 import { garmentDesignService } from '../modules/garmentDesign/garmentDesign.service';
+import { playerFilesService } from '../modules/garmentDesign/playerFiles.service';
 import type { GarmentDesignJobData } from '../queues/garmentDesign.queue';
 import { createRedisConnection } from '../queues/redisConnection';
 import { logger } from '../utils/logger';
@@ -56,6 +57,11 @@ function friendlyFailure(error: unknown): string {
 export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
   env.redisQueueName,
   async (job) => {
+    if (job.data.kind === 'players') {
+      await playerFilesService.run(job.data.designId, job.data.runId ?? '');
+      return;
+    }
+    const rebuild = job.data.kind === 'rebuild';
     const startedAt = Date.now();
     logger.info(`Job ${job.id} pipeline started for design ${job.data.designId}.`);
     const design = await GarmentDesign.findOne({
@@ -75,20 +81,37 @@ export const garmentDesignWorker = new Worker<GarmentDesignJobData>(
       ref,
       'design.processing-started',
       systemActor,
-      'Generation started.',
+      rebuild ? 'Rebuild started.' : 'Generation started.',
       {
         jobId: job.id,
       },
     );
 
     logger.info(`Job ${job.id} pipeline: generating cutting sheet.`);
-    const result = await designOutputService.generate(design, (percent, stage, message) =>
-      setProgress(job, percent, stage, message),
+    const report = (
+      percent: number,
+      stage: Exclude<ProgressStage, 'not-started' | 'queued' | 'complete' | 'failed'>,
+      message: string,
+    ) => setProgress(job, percent, stage, message);
+    const result = rebuild
+      ? await designOutputService.rebuild(design, report)
+      : await designOutputService.generate(design, report);
+    // Write only what this job produced. Players or logos may have been edited while it ran, and
+    // saving the whole document would either overwrite them or be rejected as out of date.
+    const made = design.toObject();
+    await GarmentDesign.updateOne(
+      { _id: design._id },
+      {
+        $set: {
+          status: 'ready-for-review',
+          output: made.output,
+          components: made.components,
+          ...(made.analysis ? { analysis: made.analysis } : {}),
+        },
+        $push: { versions: made.output },
+        $unset: { failureMessage: 1, review: 1, ...(made.analysis ? {} : { analysis: 1 }) },
+      },
     );
-    design.status = 'ready-for-review';
-    design.failureMessage = undefined;
-    design.review = undefined;
-    await design.save();
     logger.info(
       `Design ${design.id} v${result.output.version}: ${result.pieceCount} pieces (${result.requestId ?? 'no request id'}).`,
     );
@@ -130,6 +153,10 @@ garmentDesignWorker.on('ready', () => logger.info('Garment design worker is read
 garmentDesignWorker.on('completed', (job) => logger.info(`Job ${job.id} completed.`));
 garmentDesignWorker.on('failed', (job, error) => {
   if (!job) return;
+  if (job.data.kind === 'players') {
+    logger.error(`Player files job ${job.id} failed: ${error.message}`);
+    return;
+  }
   const percent = typeof job.progress === 'number' ? job.progress : 0;
   if ((error as { code?: string }).code === 'JOB_STOPPED') {
     logger.info(`Job ${job.id} stopped by request.`);

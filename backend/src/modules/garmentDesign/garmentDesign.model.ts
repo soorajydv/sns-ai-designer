@@ -61,6 +61,8 @@ const outputSchema = new Schema(
     pieceCount: { type: Number, default: 0 },
     layeredPieces: { type: Boolean, default: false },
     model: { type: String, required: true },
+    /** Plain-language remarks about how the sheet was made, shown to the reviewer. */
+    notes: { type: [String], default: undefined },
     prompt: { type: String },
     reason: { type: String, enum: ['initial', 'regenerated', 'rebuilt'], default: 'initial' },
     generatedAt: { type: Date, required: true },
@@ -93,6 +95,59 @@ const reviewSchema = new Schema(
   { _id: false },
 );
 
+const logoSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    storageName: { type: String, required: true },
+    width: { type: Number, required: true },
+    height: { type: Number, required: true },
+  },
+  { _id: true, timestamps: true },
+);
+
+const playerSchema = new Schema(
+  {
+    name: { type: String, default: '', trim: true, maxlength: 40 },
+    number: { type: String, default: '', trim: true, maxlength: 6 },
+    size: { type: String, required: true, trim: true, maxlength: 12 },
+    quantity: { type: Number, default: 1, min: 1 },
+  },
+  { _id: false },
+);
+
+/** The latest set of per-player files. Kept apart from `status` so a batch never blocks review. */
+const playerRunSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    jobId: { type: String },
+    status: {
+      type: String,
+      enum: ['queued', 'running', 'done', 'failed', 'cancelled'],
+      required: true,
+    },
+    formats: { type: [String], default: [] },
+    version: { type: Number, required: true },
+    done: { type: Number, default: 0 },
+    total: { type: Number, default: 0 },
+    message: { type: String },
+    startedAt: { type: Date },
+    files: [
+      new Schema(
+        {
+          index: { type: Number, required: true },
+          label: { type: String, required: true },
+          stem: { type: String, required: true },
+          png: { type: String },
+          psd: { type: String },
+          error: { type: String },
+        },
+        { _id: false },
+      ),
+    ],
+  },
+  { _id: false, id: false },
+);
+
 const garmentDesignSchema = new Schema(
   {
     organizationId: { type: String, required: true, index: true },
@@ -105,10 +160,15 @@ const garmentDesignSchema = new Schema(
     status: { type: String, enum: DESIGN_STATUSES, default: 'draft', index: true },
     progress: { type: progressSchema, default: () => ({}) },
     assets: { type: [assetSchema], default: [] },
+    logos: { type: [logoSchema], default: [] },
     components: { type: [componentSchema], default: [] },
+    players: { type: [playerSchema], default: [] },
+    playerRun: { type: playerRunSchema },
     failureMessage: { type: String },
     processingJobId: { type: String },
     processingControl: { type: String, enum: ['running', 'paused', 'stopped'], default: 'running' },
+    /** What the AI read from the mockup and brief; lets files be rebuilt without another AI call. */
+    analysis: { type: Schema.Types.Mixed },
     output: { type: outputSchema },
     versions: { type: [outputSchema], default: [] },
     shares: { type: [shareSchema], default: [] },
@@ -124,6 +184,21 @@ garmentDesignSchema.index({ 'shares.tokenHash': 1 });
 // Internal storage names and share token hashes never leave the API.
 garmentDesignSchema.set('toJSON', {
   transform: (_doc, ret: Record<string, unknown>) => {
+    ret.canCorrect = Boolean(ret.analysis);
+    delete ret.analysis;
+    (ret.logos as Array<Record<string, unknown>> | undefined)?.forEach((logo) => {
+      delete logo.storageName;
+    });
+    const run = ret.playerRun as
+      { jobId?: string; files?: Array<Record<string, unknown>> } | undefined;
+    if (run) {
+      delete run.jobId;
+      run.files = run.files?.map(({ png, psd, ...file }) => ({
+        ...file,
+        png: Boolean(png),
+        psd: Boolean(psd),
+      }));
+    }
     const assets = ret.assets as Array<Record<string, unknown>> | undefined;
     assets?.forEach((asset) => {
       delete asset.storageName;

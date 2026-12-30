@@ -48,6 +48,10 @@ export const ACTIVITY_ACTIONS = [
   'design.failed',
   'design.components-updated',
   'design.psd-rebuilt',
+  'design.logo-uploaded',
+  'design.marks-updated',
+  'players.requested',
+  'players.generated',
   'design.approved',
   'design.revision-requested',
   'design.regenerated',
@@ -59,5 +63,5 @@ export const ACTIVITY_ACTIONS = [
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
-export const OUTPUT_FILE_TYPES = ['psd', 'preview', 'pdf', 'thumbnail', 'original'] as const;
+export const OUTPUT_FILE_TYPES = ['psd', 'preview', 'jpg', 'pdf', 'thumbnail', 'original'] as const;
 export type OutputFileType = (typeof OUTPUT_FILE_TYPES)[number];

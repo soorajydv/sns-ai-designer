@@ -7,6 +7,9 @@ export interface GarmentDesignJobData {
   designId: string;
   organizationId: string;
   requestedBy: string;
+  /** generate: full AI run (default); rebuild: reuse corrected boxes; players: one file each. */
+  kind?: 'generate' | 'rebuild' | 'players';
+  runId?: string;
 }
 
 export const garmentDesignQueue = new Queue<GarmentDesignJobData>(env.redisQueueName, {

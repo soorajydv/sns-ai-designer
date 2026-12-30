@@ -17,7 +17,7 @@ import {
   safeFileStem,
 } from './garmentDesign.helpers';
 import type { DesignListQuery } from './garmentDesign.validation';
-import { designOutputService, storagePath } from './designOutput.service';
+import { designOutputService, ensureJpeg, storagePath } from './designOutput.service';
 
 const ACTIVE_JOB_STATES = ['waiting', 'active', 'delayed', 'prioritized'];
 
@@ -50,6 +50,7 @@ const FILE_META: Record<OutputFileType, { ext: string; mime: string }> = {
   psd: { ext: 'psd', mime: 'image/vnd.adobe.photoshop' },
   pdf: { ext: 'pdf', mime: 'application/pdf' },
   preview: { ext: 'png', mime: 'image/png' },
+  jpg: { ext: 'jpg', mime: 'image/jpeg' },
   thumbnail: { ext: 'webp', mime: 'image/webp' },
   original: { ext: 'img', mime: 'application/octet-stream' },
 };
@@ -108,7 +109,7 @@ export class GarmentDesignService {
         .sort(SORTS[query.sort])
         .skip((query.page - 1) * query.pageSize)
         .limit(query.pageSize)
-        .select('-prompt -versions -components.box'),
+        .select('-prompt -versions -components.box -analysis -players -playerRun -logos'),
       GarmentDesign.countDocuments(filter),
       GarmentDesign.aggregate<{ _id: string; count: number }>([
         { $match: base },
@@ -150,7 +151,11 @@ export class GarmentDesignService {
     input: { title?: string; garmentType?: string; orderReference?: string; prompt?: string },
   ) {
     const design = await this.require(scope, id);
-    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
+    if (
+      design.status === 'queued' ||
+      design.status === 'processing' ||
+      design.status === 'paused'
+    ) {
       throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
     }
     const changed = Object.keys(input).filter(
@@ -209,7 +214,11 @@ export class GarmentDesignService {
     if (!design.output) {
       throw httpError(409, 'OUTPUT_NOT_READY', 'Pieces can be edited once the sheet is generated.');
     }
-    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
+    if (
+      design.status === 'queued' ||
+      design.status === 'processing' ||
+      design.status === 'paused'
+    ) {
       throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
     }
     let changed = 0;
@@ -248,7 +257,17 @@ export class GarmentDesignService {
     return design;
   }
 
-  async queueProcessing(scope: Scope, id: string, options: { allowReprocess?: boolean } = {}) {
+  /** Changes that rebuild files must wait for a running generation. */
+  assertIdle(design: GarmentDesignDocument) {
+    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused')
+      throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
+  }
+
+  async queueProcessing(
+    scope: Scope,
+    id: string,
+    options: { allowReprocess?: boolean; kind?: 'generate' | 'rebuild' } = {},
+  ) {
     const design = await this.get(scope, id);
     if (!design) return null;
     if (!design.assets.length)
@@ -268,7 +287,9 @@ export class GarmentDesignService {
     const { enqueueGarmentDesign, garmentDesignQueue } =
       await import('../../queues/garmentDesign.queue');
     if (
-      (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') &&
+      (design.status === 'queued' ||
+        design.status === 'processing' ||
+        design.status === 'paused') &&
       design.processingJobId
     ) {
       const activeJob = await garmentDesignQueue.getJob(design.processingJobId);
@@ -291,6 +312,7 @@ export class GarmentDesignService {
         designId: design.id,
         organizationId: scope.organizationId,
         requestedBy: scope.userId,
+        kind: options.kind ?? 'generate',
       });
       design.processingJobId = job.id;
       await design.save();
@@ -318,7 +340,11 @@ export class GarmentDesignService {
   /** New AI version, optionally with an updated brief. Earlier versions stay downloadable. */
   async regenerate(scope: Scope, id: string, input: { prompt?: string }) {
     const design = await this.require(scope, id);
-    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
+    if (
+      design.status === 'queued' ||
+      design.status === 'processing' ||
+      design.status === 'paused'
+    ) {
       throw httpError(409, 'DESIGN_BUSY', 'This design is already being generated.');
     }
     if (input.prompt && input.prompt !== design.prompt) {
@@ -376,7 +402,11 @@ export class GarmentDesignService {
     if (!design.output) {
       throw httpError(409, 'OUTPUT_NOT_READY', 'Only generated designs can be reviewed.');
     }
-    if (design.status === 'queued' || design.status === 'processing' || design.status === 'paused') {
+    if (
+      design.status === 'queued' ||
+      design.status === 'processing' ||
+      design.status === 'paused'
+    ) {
       throw httpError(409, 'DESIGN_BUSY', 'Wait for the current generation to finish.');
     }
     design.status = input.decision;
@@ -434,9 +464,10 @@ export class GarmentDesignService {
           ? output.pdfFilename
           : output.previewFilename;
     if (!filename) return null;
-    const label = type === 'preview' ? 'cutting-sheet' : type === 'pdf' ? 'print' : 'cutouts';
+    const label =
+      type === 'preview' || type === 'jpg' ? 'cutting-sheet' : type === 'pdf' ? 'print' : 'cutouts';
     return {
-      path: storagePath(filename),
+      path: storagePath(type === 'jpg' ? `${filename}.jpg` : filename),
       downloadName: `${stem}-v${output.version}-${label}.${FILE_META[type].ext}`,
       mimeType: FILE_META[type].mime,
       version: output.version,
@@ -453,6 +484,7 @@ export class GarmentDesignService {
     if (!design) return null;
     const file = this.resolveFile(design, type, options.version);
     if (!file) return null;
+    if (type === 'jpg') await ensureJpeg(file.path);
     await access(file.path).catch(() => {
       throw httpError(410, 'FILE_MISSING', 'This file is no longer available on the server.');
     });
@@ -565,6 +597,7 @@ export class GarmentDesignService {
     }
     const file = this.resolveFile(resolved.design, type);
     if (!file) return null;
+    if (type === 'jpg') await ensureJpeg(file.path);
     await access(file.path).catch(() => {
       throw httpError(410, 'FILE_MISSING', 'This file is no longer available on the server.');
     });

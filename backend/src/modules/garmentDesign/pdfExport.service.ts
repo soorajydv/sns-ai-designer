@@ -17,6 +17,8 @@ export interface PdfBuildInput {
   originalImagePath: string;
 }
 
+/** Pages are A4, so full-size panels are reduced to about 250 DPI at that size. */
+const PAGE_PIXELS = { width: 2600, height: 2600, fit: 'inside', withoutEnlargement: true } as const;
 const A4: [number, number] = [595.28, 841.89];
 const MARGIN = 36;
 const INK = rgb(0.13, 0.15, 0.12);
@@ -49,6 +51,7 @@ async function rgbaToPng(image: RgbaImage): Promise<Buffer> {
   return sharp(Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength), {
     raw: { width: image.width, height: image.height, channels: 4 },
   })
+    .resize(PAGE_PIXELS)
     .png()
     .toBuffer();
 }
@@ -123,7 +126,9 @@ export class PdfExportService {
       'AI-generated visual handoff. Verify sizes, seam allowance and grading with the tailor before cutting.';
 
     // 1. Full sheet.
-    const sheetImage = await pdf.embedPng(input.sheetPng);
+    const sheetImage = await pdf.embedPng(
+      await sharp(input.sheetPng, { limitInputPixels: false }).resize(PAGE_PIXELS).png().toBuffer(),
+    );
     const sheetPage = pageFor(sheetImage.width, sheetImage.height);
     header(sheetPage, `${input.title} - Cutting Sheet`, meta);
     drawFitted(sheetPage, sheetImage);

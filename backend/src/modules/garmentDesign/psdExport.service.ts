@@ -3,6 +3,7 @@ import { readPsd, writePsdBuffer } from 'ag-psd';
 import sharp from 'sharp';
 import type { ComponentKind } from './garmentDesign.constants';
 import type { ExtractionResult, RgbaImage } from './cutoutExtraction.service';
+import type { NamedLayer } from './mockupCutout.service';
 
 export interface PieceLayerSpec {
   label: string;
@@ -17,6 +18,8 @@ export interface PsdBuildInput {
   extraction: ExtractionResult;
   pieces: PieceLayerSpec[]; // aligned with extraction.pieces
   originalImagePath: string;
+  /** Editable colour, logo and text layers for each piece, plus the cutting outlines. */
+  artwork?: { layers: NamedLayer[][]; cutLines: RgbaImage };
 }
 
 const OVERVIEW_KINDS: ComponentKind[] = ['overview'];
@@ -88,6 +91,26 @@ export class PsdExportService {
     const names = uniqueNames(input.pieces.map((piece) => piece.label));
     const pieceLayers = extraction.pieces.map((piece, i) => {
       const spec = input.pieces[i];
+      const artwork = input.artwork?.layers[i];
+      if (artwork?.length) {
+        const layerNames = uniqueNames(artwork.map((layer) => layer.name));
+        return {
+          kind: spec?.kind ?? 'other',
+          layer: {
+            name: names[i] ?? `Piece ${i + 1}`,
+            opened: false,
+            layerColor: spec?.reviewRequired === false ? ('green' as const) : ('orange' as const),
+            children: artwork.map((layer, n) =>
+              imageLayer(
+                layerNames[n],
+                layer.image,
+                piece.box.left + layer.left,
+                piece.box.top + layer.top,
+              ),
+            ),
+          } satisfies Layer,
+        };
+      }
       return {
         kind: spec?.kind ?? 'other',
         layer: imageLayer(
@@ -112,10 +135,16 @@ export class PsdExportService {
       imageLayer('Paper (white)', solidImage(width, height), 0, 0, {
         protected: { all: true },
       }),
-      imageLayer('AI Cutting Sheet (flattened)', extraction.sheet, 0, 0, {
-        hidden: extraction.layered,
-        layerColor: 'gray',
-      }),
+      imageLayer(
+        input.artwork ? 'Cutting Sheet (flattened)' : 'AI Cutting Sheet (flattened)',
+        extraction.sheet,
+        0,
+        0,
+        {
+          hidden: extraction.layered,
+          layerColor: 'gray',
+        },
+      ),
     ];
     if (cutouts.length) {
       children.push({
@@ -124,6 +153,7 @@ export class PsdExportService {
         children: cutouts.map((p) => p.layer).reverse(),
       });
     }
+    if (input.artwork) children.push(imageLayer('Cut Lines', input.artwork.cutLines));
     if (overview.length) {
       children.push({
         name: 'Finished Overview',

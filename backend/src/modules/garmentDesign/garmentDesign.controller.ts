@@ -6,7 +6,16 @@ import type { Metadata } from 'sharp';
 import sharp from 'sharp';
 import { env } from '../../config/env';
 import { activityService } from './activity.service';
+import { designAssetsService, marksInput } from './designAssets.service';
 import { garmentDesignService } from './garmentDesign.service';
+import type { PlayerFormat } from './playerFiles.service';
+import {
+  PLAYER_FORMATS,
+  playerFilesService,
+  playerRunInput,
+  playersInput,
+} from './playerFiles.service';
+import { loadSizeChart, resetSizeChart, saveSizeChart, sizeChartInput } from './sizeChart';
 import { getRouteParam, getScope, httpError, isReviewer, toCsv } from './garmentDesign.helpers';
 import {
   activityListQuerySchema,
@@ -175,6 +184,115 @@ export const uploadImage = handle(async (req, res) => {
   }
   return res.status(201).json({ data: design });
 });
+
+// ---- Size chart, logos, box corrections and player files ----
+
+export const getSizeChart = handle(async (req, res) => {
+  res.json({ data: await loadSizeChart(getScope(req).organizationId) });
+});
+
+export const updateSizeChart = handle(async (req, res) => {
+  res.json({ data: await saveSizeChart(getScope(req), sizeChartInput.parse(req.body)) });
+});
+
+export const deleteSizeChart = handle(async (req, res) => {
+  res.json({ data: await resetSizeChart(getScope(req)) });
+});
+
+export const uploadLogo = handle(async (req, res) => {
+  if (!req.file) throw httpError(400, 'IMAGE_REQUIRED', 'Choose a logo to upload.');
+  try {
+    const design = await designAssetsService.addLogo(
+      getScope(req),
+      getRouteParam(req, 'id'),
+      req.file,
+      req.body?.removeBackground === 'true',
+    );
+    res.status(201).json({ data: design });
+  } finally {
+    // Only the converted PNG is kept.
+    await unlink(req.file.path).catch(() => undefined);
+  }
+});
+
+export const getLogo: RequestHandler = (req, res, next) => {
+  designAssetsService
+    .logoPath(getScope(req), getRouteParam(req, 'id'), getRouteParam(req, 'logoId'))
+    .then((path) =>
+      sendFile(res, { path, downloadName: 'logo.png', mimeType: 'image/png' }, true, next),
+    )
+    .catch(next);
+};
+
+export const deleteLogo = handle(async (req, res) => {
+  const design = await designAssetsService.removeLogo(
+    getScope(req),
+    getRouteParam(req, 'id'),
+    getRouteParam(req, 'logoId'),
+  );
+  res.json({ data: design });
+});
+
+export const getMarks = handle(async (req, res) => {
+  res.json({
+    data: await designAssetsService.getMarks(getScope(req), getRouteParam(req, 'id')),
+  });
+});
+
+export const updateMarks = handle(async (req, res) => {
+  const input = marksInput.parse(req.body);
+  res.status(202).json({
+    data: await designAssetsService.saveMarks(getScope(req), getRouteParam(req, 'id'), input),
+  });
+});
+
+export const updatePlayers = handle(async (req, res) => {
+  const input = playersInput.parse(req.body);
+  res.json({
+    data: await playerFilesService.savePlayers(getScope(req), getRouteParam(req, 'id'), input),
+  });
+});
+
+export const startPlayerFiles = handle(async (req, res) => {
+  const { formats } = playerRunInput.parse(req.body);
+  res.status(202).json({
+    data: await playerFilesService.start(getScope(req), getRouteParam(req, 'id'), formats),
+  });
+});
+
+export const stopPlayerFiles = handle(async (req, res) => {
+  res.json({ data: await playerFilesService.stop(getScope(req), getRouteParam(req, 'id')) });
+});
+
+const playerFormat = (value: unknown): PlayerFormat | undefined =>
+  PLAYER_FORMATS.find((format) => format === value);
+
+export const downloadPlayerZip: RequestHandler = (req, res, next) => {
+  playerFilesService
+    .zip(getScope(req), getRouteParam(req, 'id'), playerFormat(req.query.format))
+    .then(({ archive, downloadName }) => {
+      res.attachment(downloadName).type('application/zip');
+      archive.on('error', next);
+      archive.outputStream.pipe(res);
+    })
+    .catch(next);
+};
+
+export const downloadPlayerFile: RequestHandler = (req, res, next) => {
+  (async () => {
+    const format = playerFormat(req.params.format);
+    const index = Number(req.params.index);
+    if (!format || !Number.isInteger(index))
+      throw httpError(400, 'INVALID_FILE', 'Unknown player file.');
+    const file = await playerFilesService.file(
+      getScope(req),
+      getRouteParam(req, 'id'),
+      index,
+      format,
+    );
+    sendFile(res, file, false, next);
+  })().catch(next);
+};
 
 export const startProcessing = handle(async (req, res) => {
   const design = await garmentDesignService.queueProcessing(

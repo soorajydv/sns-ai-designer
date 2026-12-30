@@ -18,20 +18,19 @@ export const env = {
   redisUsername: process.env.REDIS_USERNAME ?? 'soorajydv',
   redisPassword: process.env.REDIS_PASSWORD ?? '',
   redisQueueName: process.env.REDIS_QUEUE_NAME ?? 'garment-design-processing',
-  imageProvider: process.env.IMAGE_PROVIDER ?? 'ollama',
+  imageProvider: process.env.IMAGE_PROVIDER ?? 'mockup',
   ollamaUrl: process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434',
   ollamaVisionModel: process.env.OLLAMA_VISION_MODEL ?? 'qwen3-vl:4b',
-  ollamaImageModel: process.env.OLLAMA_IMAGE_MODEL ?? 'x/flux2-klein:4b',
-  ollamaImageSize: process.env.OLLAMA_IMAGE_SIZE ?? '768x768',
-  comfyUiUrl: process.env.COMFYUI_URL ?? 'http://127.0.0.1:8188',
-  comfyUiCheckpoint: process.env.COMFYUI_CHECKPOINT ?? 'instruct-pix2pix-00-22000.safetensors',
-  comfyUiTimeoutMs: Number(process.env.COMFYUI_TIMEOUT_MS ?? 15 * 60 * 1000),
+  drawThingsUrl: process.env.DRAW_THINGS_URL ?? 'http://127.0.0.1:7860',
+  drawThingsTimeoutMs: Number(process.env.DRAW_THINGS_TIMEOUT_MS ?? 15 * 60 * 1000),
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
   geminiImageModel: process.env.GEMINI_IMAGE_MODEL ?? 'gemini-nano-banana-3',
   /** Vision model that names detected pieces. Set to "off" to skip AI labelling. */
   geminiVisionModel: process.env.GEMINI_VISION_MODEL ?? 'gemini-2.5-flash',
   /** Resolution written into the PSD/PDF so print software sizes the sheet consistently. */
-  printDpi: Number(process.env.PRINT_DPI ?? 150),
+  printDpi: Number(process.env.PRINT_DPI ?? 100),
+  /** Installed font used for replacement player names and numbers. */
+  jerseyFont: process.env.JERSEY_FONT ?? 'Impact, Arial Narrow, sans-serif',
   /** Default lifetime of a share link, in days. */
   shareLinkDays: Number(process.env.SHARE_LINK_DAYS ?? 14),
 };
